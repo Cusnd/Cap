@@ -476,22 +476,24 @@ impl SettingsWindow {
                 ),
             );
         }
-        closing.push(
-            self.setting_row(
-                tr::screenshot_card::settings::close_after_upload(),
-                None,
-                self.toggle(
-                    "screenshot-card-close-after-upload",
+        if !crate::main_window::LOCAL_ONLY {
+            closing.push(
+                self.setting_row(
                     tr::screenshot_card::settings::close_after_upload(),
-                    close_after_upload,
-                    cx,
-                    move |this, cx| {
-                        this.card_change(Change::CloseAfterUpload(!close_after_upload), cx)
-                    },
-                )
-                .into_any_element(),
-            ),
-        );
+                    None,
+                    self.toggle(
+                        "screenshot-card-close-after-upload",
+                        tr::screenshot_card::settings::close_after_upload(),
+                        close_after_upload,
+                        cx,
+                        move |this, cx| {
+                            this.card_change(Change::CloseAfterUpload(!close_after_upload), cx)
+                        },
+                    )
+                    .into_any_element(),
+                ),
+            );
+        }
         closing.push(
             self.setting_row(
                 tr::screenshot_card::settings::save_button(),

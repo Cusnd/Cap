@@ -299,7 +299,7 @@ fn is_cap_gpui(pid: i32) -> bool {
 
 fn is_cap_gpui_image(path: &Path) -> bool {
     #[cfg(windows)]
-    const IMAGE_NAMES: [&str; 2] = ["Cap.exe", "cap-gpui.exe"];
+    const IMAGE_NAMES: [&str; 2] = ["CapLocal.exe", "cap-gpui.exe"];
     #[cfg(not(windows))]
     const IMAGE_NAMES: [&str; 2] = ["Cap", "cap-gpui"];
 
@@ -1916,7 +1916,9 @@ mod tests {
     #[test]
     fn gpui_process_image_must_match_exactly() {
         #[cfg(windows)]
-        let names = ["cap-gpui.exe", "Cap.exe"];
+        let names = ["cap-gpui.exe", "CapLocal.exe"];
+        #[cfg(windows)]
+        assert!(!is_cap_gpui_image(Path::new("Cap.exe")));
         #[cfg(not(windows))]
         let names = ["cap-gpui", "Cap"];
 
@@ -3100,7 +3102,13 @@ mod linux_reopen_tests {
         assert_eq!(plain, linux_reopen_payload(owner));
 
         let mut bare = Vec::new();
-        write_linux_reopen_request(&mut bare, owner, &[], Some("gnome-shell/Cap/1234-5-host_TIME7")).unwrap();
+        write_linux_reopen_request(
+            &mut bare,
+            owner,
+            &[],
+            Some("gnome-shell/Cap/1234-5-host_TIME7"),
+        )
+        .unwrap();
         assert_eq!(&bare[..8], b"CAPACTV1");
         assert_eq!(
             read_linux_reopen_request(&mut bare.as_slice(), owner).unwrap(),
@@ -3661,7 +3669,7 @@ mod windows_takeover_tests {
     use super::*;
     use std::time::{Duration, Instant};
 
-    /// A stand-in for a running Cap: `ping.exe` copied to `Cap.exe`, so its
+    /// A stand-in for a running Cap: `ping.exe` copied to `CapLocal.exe`, so its
     /// image name is Cap's while it runs headless for as long as a test needs.
     struct FakeCap {
         directory: tempfile::TempDir,
@@ -3672,7 +3680,7 @@ mod windows_takeover_tests {
         fn start() -> Self {
             let directory = tempfile::tempdir().unwrap();
             let system = std::env::var_os("SystemRoot").unwrap();
-            let image = directory.path().join("Cap.exe");
+            let image = directory.path().join("CapLocal.exe");
             std::fs::copy(
                 PathBuf::from(system).join("System32").join("PING.EXE"),
                 &image,

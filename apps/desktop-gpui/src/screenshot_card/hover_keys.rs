@@ -111,7 +111,11 @@ impl HoverKeys {
         }
         let keys: Vec<HotKey> = Key::ALL
             .iter()
-            .filter(|key| key.held())
+            .filter(|key| {
+                key.held()
+                    && (!crate::main_window::LOCAL_ONLY
+                        || !matches!(key, Key::Upload | Key::LinkOptions))
+            })
             .map(|key| key.hotkey())
             .collect();
         self.held = crate::hotkeys::hold(&keys, cx);

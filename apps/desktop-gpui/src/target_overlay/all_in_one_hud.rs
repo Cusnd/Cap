@@ -118,7 +118,7 @@ fn capture_mode_label(mode: Mode) -> &'static str {
     match mode {
         Mode::Screenshot => tr::all_in_one::capture_mode::screenshot(),
         Mode::Studio => tr::all_in_one::capture_mode::studio(),
-        Mode::Instant => tr::all_in_one::capture_mode::instant(),
+        Mode::Instant => mode.display_name(),
     }
 }
 
@@ -126,7 +126,7 @@ fn capture_mode_hint(mode: Mode) -> &'static str {
     match mode {
         Mode::Screenshot => tr::all_in_one::capture_mode::hint::screenshot(),
         Mode::Studio => tr::all_in_one::capture_mode::hint::studio(),
-        Mode::Instant => tr::all_in_one::capture_mode::hint::instant(),
+        Mode::Instant => Mode::drive_description(),
     }
 }
 
@@ -327,8 +327,7 @@ impl OverlayWindow {
         if !self.needs_sign_in(self.hud_capture_mode(cx), cx) {
             return false;
         }
-        self.signed_in = crate::store::auth_snapshot().signed_in();
-        if self.signed_in {
+        if self.refresh_instant_auth() {
             return false;
         }
         self.start_sign_in(cx);
@@ -1385,6 +1384,7 @@ impl OverlayWindow {
         let sign_in = self.needs_sign_in(capture, cx);
         let label = match capture {
             Mode::Screenshot => tr::all_in_one::capture(),
+            Mode::Instant if sign_in && crate::main_window::LOCAL_ONLY => "连接云盘",
             Mode::Instant if sign_in => tr::main::sign_in::sign_in(),
             Mode::Studio | Mode::Instant => tr::all_in_one::record(),
         };

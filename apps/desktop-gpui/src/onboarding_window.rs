@@ -221,15 +221,21 @@ pub(crate) fn mode_detail(mode: Mode) -> &'static ModeDetail {
 static MODES: [ModeDetail; 3] = [
     ModeDetail {
         mode: Mode::Instant,
-        title: tr::onboarding::modes::instant::title,
-        tagline: tr::onboarding::modes::instant::tagline,
-        description: tr::onboarding::modes::instant::description,
+        title: || Mode::Instant.display_name(),
+        tagline: || "边录边上传到 Google Drive",
+        description: Mode::drive_description,
         icon: "icons/instant.svg",
         features: [
-            tr::onboarding::modes::instant::feature_1,
-            tr::onboarding::modes::instant::feature_2,
-            tr::onboarding::modes::instant::feature_3,
-            tr::onboarding::modes::instant::feature_4,
+            || "首次使用请在设置中连接 Google Drive",
+            || "录屏时分段上传，仅录摄像头时结束后上传",
+            || "上传完成后自动复制分享链接",
+            || {
+                if crate::drive_stream::anyone_with_link() {
+                    "获得链接的任何人均可查看，无需登录"
+                } else {
+                    "仅已有权限的人可查看"
+                }
+            },
         ],
     },
     ModeDetail {
@@ -383,7 +389,8 @@ impl OnboardingWindow {
         };
         cx.observe_window_activation(window, |this: &mut Self, window, cx| {
             this.animated = window.is_window_active();
-            this.screenshot_tool_status.on_window_activation(this.animated);
+            this.screenshot_tool_status
+                .on_window_activation(this.animated);
             if this.animated {
                 if this.permissions_visible() {
                     this.refresh_permissions(window, cx);
@@ -2224,7 +2231,10 @@ const fn demo_recording_bar_max_width(live_draw_supported: bool) -> f32 {
     }
 }
 
-fn demo_recording_action_icons(studio: bool, live_draw_supported: bool) -> Vec<(&'static str, f32)> {
+fn demo_recording_action_icons(
+    studio: bool,
+    live_draw_supported: bool,
+) -> Vec<(&'static str, f32)> {
     let mut icons = vec![
         ("icons/pause-circle.svg", 20.),
         ("icons/restart.svg", 20.),
@@ -2397,7 +2407,9 @@ impl OnboardingWindow {
             .h(px(40.))
             .flex_shrink_0()
             .w_full()
-            .max_w(px(demo_recording_bar_max_width(crate::live_draw::SUPPORTED)))
+            .max_w(px(demo_recording_bar_max_width(
+                crate::live_draw::SUPPORTED,
+            )))
             .flex()
             .flex_row()
             .items_stretch()
@@ -3305,7 +3317,10 @@ mod tests {
             driver_info: String::new(),
         };
         assert!(draws_on_cpu(&specs(false, "Microsoft Basic Render Driver")));
-        assert!(draws_on_cpu(&specs(true, "llvmpipe (LLVM 20.1.2, 256 bits)")));
+        assert!(draws_on_cpu(&specs(
+            true,
+            "llvmpipe (LLVM 20.1.2, 256 bits)"
+        )));
         assert!(!draws_on_cpu(&specs(false, "NVIDIA GeForce RTX 4090")));
         assert!(!draws_on_cpu(&specs(false, "Intel(R) UHD Graphics 620")));
     }
@@ -3629,7 +3644,12 @@ mod tests {
                     checked += 1;
                 }
             }
-            assert_eq!(checked, sections.len(), "missing mode titles in {}", locale.code());
+            assert_eq!(
+                checked,
+                sections.len(),
+                "missing mode titles in {}",
+                locale.code()
+            );
         }
     }
 }

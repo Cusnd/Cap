@@ -16,6 +16,7 @@ use super::{
 };
 use crate::{
     i18n::tr,
+    main_window::LOCAL_ONLY,
     meetings::Meetings,
     settings_window::{MenuKind, SettingsWindow},
     ui,
@@ -37,8 +38,10 @@ impl SettingsWindow {
             self.meetings_automation(cx),
             self.meetings_recording(cx),
             self.meetings_transcription(cx),
-            self.meetings_notes(cx),
         ];
+        if !LOCAL_ONLY {
+            sections.push(self.meetings_notes(cx));
+        }
         if self.pages.meetings.scroll_to_calendars.replace(false) {
             self.page_scroll.scroll_to_top_of_item(sections.len());
         }
@@ -879,12 +882,15 @@ impl SettingsWindow {
                 .into_any_element(),
         };
         let slow = notes.why == shared::NotesModelWhy::Slow;
-        let cap_ai = if slow {
+        let cap_ai = if slow && !LOCAL_ONLY {
             self.meetings_cloud_action(cx)
         } else {
             None
         };
         let body = match notes.why {
+            shared::NotesModelWhy::Slow if LOCAL_ONLY => {
+                tr::meeting_setup::transcription::local_device()
+            }
             shared::NotesModelWhy::Slow => tr::settings::meetings::transcription::slow_model(),
             shared::NotesModelWhy::Tuned if name == crate::transcription::NANO_MODEL => {
                 tr::settings::meetings::transcription::model_body_nano()
@@ -1132,23 +1138,33 @@ impl SettingsWindow {
             } else {
                 tr::settings::meetings::transcription::cloud_description()
             }),
-            ui::SegmentedControl::settings(
-                &self.theme,
-                "meetings-engine",
-                vec![
-                    ui::SegmentOption::new(shared::local_label(), local),
-                    ui::SegmentOption::new(tr::settings::meetings::transcription::cloud(), !local),
-                ],
-            )
-            .on_select(cx.listener(move |this, index: &usize, _, cx| {
-                let engine = if *index == 0 {
-                    Engine::Local
-                } else {
-                    Engine::Cloud
-                };
-                this.meetings_set_engine(engine, cx);
-            }))
-            .into_any_element(),
+            if LOCAL_ONLY {
+                div()
+                    .text_size(px(13.))
+                    .child(shared::local_label())
+                    .into_any_element()
+            } else {
+                ui::SegmentedControl::settings(
+                    &self.theme,
+                    "meetings-engine",
+                    vec![
+                        ui::SegmentOption::new(shared::local_label(), local),
+                        ui::SegmentOption::new(
+                            tr::settings::meetings::transcription::cloud(),
+                            !local,
+                        ),
+                    ],
+                )
+                .on_select(cx.listener(move |this, index: &usize, _, cx| {
+                    let engine = if *index == 0 {
+                        Engine::Local
+                    } else {
+                        Engine::Cloud
+                    };
+                    this.meetings_set_engine(engine, cx);
+                }))
+                .into_any_element()
+            },
         );
         let mut engine_rows = vec![engine_row];
         if !local && crate::meetings::device::slow() {
@@ -1300,19 +1316,21 @@ impl SettingsWindow {
                 self.meetings_speakers_model(state, cx),
             ));
         }
-        rows.push(self.setting_row(
-            tr::settings::meetings::transcription::model_credits(),
-            Some(tr::settings::meetings::transcription::model_credits_description()),
-            self.button(
-                "meetings-model-licenses",
-                (ui::ButtonVariant::Gray, None),
-                tr::settings::meetings::transcription::licenses(),
-                false,
-                cx,
-                |_, _, cx| cx.open_url(MODEL_LICENSES_URL),
-            )
-            .into_any_element(),
-        ));
+        rows.push(
+            self.setting_row(
+                tr::settings::meetings::transcription::model_credits(),
+                Some(tr::settings::meetings::transcription::model_credits_description()),
+                self.button(
+                    "meetings-model-licenses",
+                    (ui::ButtonVariant::Gray, None),
+                    tr::settings::meetings::transcription::licenses(),
+                    false,
+                    cx,
+                    |_, _, cx| cx.open_url(MODEL_LICENSES_URL),
+                )
+                .into_any_element(),
+            ),
+        );
         if let Some(meetings) = self.pages.meetings.voice_meetings {
             rows.push(
                 ui::SettingRow::settings(
@@ -1367,7 +1385,7 @@ impl SettingsWindow {
                 .w(px(120.))
                 .child(div().text_size(px(11.)).text_color(palette.muted).child(
                     tr::settings::meetings::transcription::downloading(
-                        (share * 100.).round() as u32,
+                        (share * 100.).round() as u32
                     ),
                 ))
                 .child(shared::progress_bar(palette, share as f32))

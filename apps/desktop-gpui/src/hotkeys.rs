@@ -72,7 +72,6 @@ pub const NEW_NOTE_HOTKEY: &str = "newNote";
 pub const CAPTURE_TEXT_WITH_LINE_BREAKS_HOTKEY: &str = "captureTextWithLineBreaks";
 pub const CAPTURE_TEXT_WITHOUT_LINE_BREAKS_HOTKEY: &str = "captureTextWithoutLineBreaks";
 
-
 const ACTION_KEYS: [(&str, HotkeyAction); 24] = [
     ("startRecording", HotkeyAction::StartRecording),
     ("startStudioRecording", HotkeyAction::StartStudioRecording),
@@ -192,11 +191,10 @@ pub(crate) fn mode_plan(action: HotkeyAction, selected: Mode) -> ModePlan {
         }
         HotkeyAction::ScreenshotArea => ModePlan::Picker(TargetType::Area, Mode::Screenshot),
         HotkeyAction::ScreenshotWindow => ModePlan::Picker(TargetType::Window, Mode::Screenshot),
-        HotkeyAction::ScreenshotDisplay
-        | HotkeyAction::Shot(_) => ModePlan::Capture,
+        HotkeyAction::ScreenshotDisplay | HotkeyAction::Shot(_) => ModePlan::Capture,
         HotkeyAction::CycleRecordingMode => ModePlan::Select(match selected {
-            Mode::Studio => Mode::Instant,
-            Mode::Instant => Mode::Screenshot,
+            Mode::Studio if !crate::main_window::LOCAL_ONLY => Mode::Instant,
+            Mode::Studio | Mode::Instant => Mode::Screenshot,
             Mode::Screenshot => Mode::Studio,
         }),
         HotkeyAction::StopRecording
@@ -362,7 +360,10 @@ pub fn hold(keys: &[HotKey], cx: &mut App) -> Vec<HotKey> {
             .bindings
             .iter()
             .any(|(existing, _)| existing.id() == key.id())
-            || hotkeys.held.iter().any(|existing| existing.id() == key.id());
+            || hotkeys
+                .held
+                .iter()
+                .any(|existing| existing.id() == key.id());
         if taken {
             continue;
         }
@@ -1501,7 +1502,16 @@ fn dispatch(action: HotkeyAction, pressed_at: std::time::Instant, cx: &mut App) 
 }
 
 fn dispatch_capture(action: HotkeyAction, pressed_at: std::time::Instant, cx: &mut App) {
-    match mode_plan(action, selected_mode(action, cx)) {
+    let selected = selected_mode(action, cx);
+    match mode_plan(action, selected) {
+        ModePlan::Start(mode) | ModePlan::Picker(_, mode) if mode.needs_drive() => {
+            crate::main_window::open_drive_settings(cx);
+        }
+        ModePlan::Start(Mode::Instant)
+            if crate::main_window::LOCAL_ONLY && selected != Mode::Instant =>
+        {
+            app_windows::open_mode_select(cx);
+        }
         ModePlan::Start(mode) => start_from_hotkey(mode, cx),
         ModePlan::Picker(kind, mode) => app_windows::arm_picker(kind, mode, cx),
         ModePlan::Select(mode) => app_windows::set_recording_mode(mode, cx),
@@ -2092,11 +2102,9 @@ mod tests {
                     HotkeyAction::ScreenshotWindow => {
                         ModePlan::Picker(TargetType::Window, Mode::Screenshot)
                     }
-                    HotkeyAction::ScreenshotDisplay
-                    | HotkeyAction::Shot(_) => ModePlan::Capture,
+                    HotkeyAction::ScreenshotDisplay | HotkeyAction::Shot(_) => ModePlan::Capture,
                     HotkeyAction::CycleRecordingMode => ModePlan::Select(match selected {
-                        Mode::Studio => Mode::Instant,
-                        Mode::Instant => Mode::Screenshot,
+                        Mode::Studio | Mode::Instant => Mode::Screenshot,
                         Mode::Screenshot => Mode::Studio,
                     }),
                     HotkeyAction::StopRecording

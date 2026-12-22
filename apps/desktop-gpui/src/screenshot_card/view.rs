@@ -3,9 +3,9 @@
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, Context, Entity, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ObjectFit, ParentElement as _, Pixels, Point, Render, ScrollDelta, ScrollWheelEvent, SharedString,
+    AnyElement, App, Context, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement as _,
+    Pixels, Point, Render, ScrollDelta, ScrollWheelEvent, SharedString,
     StatefulInteractiveElement as _, Styled, StyledImage as _, Subscription, Window, div, img,
     prelude::FluentBuilder as _, px, svg,
 };
@@ -380,7 +380,11 @@ fn menu(state: &MenuState) -> Vec<MenuEntry> {
         ));
     }
     if settings::pin_available() {
-        rows.push(MenuEntry::Row(MenuAction::Pin, tr::screenshot_card::menu::pin(), None));
+        rows.push(MenuEntry::Row(
+            MenuAction::Pin,
+            tr::screenshot_card::menu::pin(),
+            None,
+        ));
     }
     if state.extract_text {
         rows.push(MenuEntry::Row(
@@ -405,8 +409,16 @@ fn menu(state: &MenuState) -> Vec<MenuEntry> {
             tr::screenshot_card::menu::upload_with_options(),
             Some(Key::LinkOptions),
         ),
-        MenuEntry::Row(MenuAction::Preview, tr::screenshot_card::menu::quick_look(), Some(Key::QuickLook)),
-        MenuEntry::Row(MenuAction::SaveAs, tr::screenshot_card::menu::save_as(), None),
+        MenuEntry::Row(
+            MenuAction::Preview,
+            tr::screenshot_card::menu::quick_look(),
+            Some(Key::QuickLook),
+        ),
+        MenuEntry::Row(
+            MenuAction::SaveAs,
+            tr::screenshot_card::menu::save_as(),
+            None,
+        ),
     ]);
     if !state.editing {
         rows.extend([
@@ -668,7 +680,11 @@ impl CardView {
         words
     }
 
-    fn update_stack(&self, cx: &mut Context<Self>, f: impl FnOnce(&mut Stack, &mut Context<Stack>)) {
+    fn update_stack(
+        &self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Stack, &mut Context<Stack>),
+    ) {
         self.model.update(cx, f);
     }
 
@@ -717,9 +733,9 @@ impl CardView {
                 }
                 // Closed while the panel was up: the save was still asked for.
                 Ok(Some(file)) => {
-                    let Ok(saved) = cx.update(|_, cx| {
-                        crate::screenshot_output::save_bundle_to(bundle, file, cx)
-                    }) else {
+                    let Ok(saved) = cx
+                        .update(|_, cx| crate::screenshot_output::save_bundle_to(bundle, file, cx))
+                    else {
                         return;
                     };
                     match saved.await {
@@ -809,7 +825,15 @@ impl CardView {
                 apps: Vec::new(),
             }
         };
-        let entries = menu(&state);
+        let mut entries = menu(&state);
+        if crate::main_window::LOCAL_ONLY {
+            entries.retain(|entry| {
+                !matches!(
+                    entry,
+                    MenuEntry::Row(MenuAction::Upload | MenuAction::LinkOptions, _, _)
+                )
+            });
+        }
         let rows = menu_rows(&entries);
         #[cfg(windows)]
         let hwnd = native::hwnd(window);
@@ -867,7 +891,8 @@ impl CardView {
                             }
                             MenuRow::Sub(label, items) => {
                                 index.push(None);
-                                entries.push(crate::linux_menu::Entry::Header(label.clone().into()));
+                                entries
+                                    .push(crate::linux_menu::Entry::Header(label.clone().into()));
                                 for (sub, item) in items.iter().enumerate() {
                                     index.push(Some((row, Some(sub))));
                                     entries.push(crate::linux_menu::Entry::Item {
@@ -898,8 +923,10 @@ impl CardView {
             let Some(action) = picked.and_then(|picked| picked_action(&entries, picked)) else {
                 return;
             };
-            this.update_in(cx, |view, window, cx| view.menu_action(id, action, window, cx))
-                .ok();
+            this.update_in(cx, |view, window, cx| {
+                view.menu_action(id, action, window, cx)
+            })
+            .ok();
         })
         .detach();
     }
@@ -1074,14 +1101,8 @@ impl CardView {
                 .items_center()
                 .justify_center(),
             vec![
-                control_icon(
-                    "icon",
-                    &group,
-                    icon,
-                    corner_glyph(icon),
-                    gpui::white(),
-                )
-                .into_any_element(),
+                control_icon("icon", &group, icon, corner_glyph(icon), gpui::white())
+                    .into_any_element(),
             ],
             (Some(CORNER_BUTTON), CORNER_BUTTON),
             &id,
@@ -1249,7 +1270,13 @@ impl CardView {
             })
             .map(|this| {
                 if done {
-                    this.child(control_icon("icon", &owner, "icons/check.svg", STRIP_ICON, ink))
+                    this.child(control_icon(
+                        "icon",
+                        &owner,
+                        "icons/check.svg",
+                        STRIP_ICON,
+                        ink,
+                    ))
                 } else if words {
                     this.whitespace_nowrap().child(label)
                 } else {
@@ -1669,7 +1696,7 @@ impl CardView {
                     cx,
                 ))
             })
-            .when(!pro, |this| {
+            .when(!crate::main_window::LOCAL_ONLY && !pro, |this| {
                 this.child(self.pro_link_button(
                     id,
                     cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
@@ -1907,39 +1934,42 @@ impl CardView {
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| this.press = None),
             )
-            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
-                let Some((pressed, origin)) = this.press else {
-                    return;
-                };
-                if pressed != id || event.pressed_button != Some(MouseButton::Left) {
-                    return;
-                }
-                let moved = event.position - origin;
-                if f32::from(moved.x).hypot(f32::from(moved.y)) < DRAG_THRESHOLD {
-                    return;
-                }
-                // An editor open on the capture is still writing its edits:
-                // the drag starts on a later move, once the file has them.
-                if this.model.read(cx).committing(id) {
-                    // One that failed tries again.
-                    this.model
-                        .update(cx, |stack, cx| stack.take_open_edits_for_drag(id, cx));
-                    return;
-                }
-                this.press = None;
-                let Some((file, image, size)) = this.model.update(cx, |stack, _| stack.drag_file(id))
-                else {
-                    return;
-                };
-                if native::begin_file_drag(window, id, &file, &image, size) {
-                    tracing::info!("screenshot card drag started");
-                    this.held = None;
-                    this.update_stack(cx, |stack, cx| {
-                        stack.set_hovered(id, false, cx);
-                        stack.drag_started(id, cx);
-                    });
-                }
-            }))
+            .on_mouse_move(
+                cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
+                    let Some((pressed, origin)) = this.press else {
+                        return;
+                    };
+                    if pressed != id || event.pressed_button != Some(MouseButton::Left) {
+                        return;
+                    }
+                    let moved = event.position - origin;
+                    if f32::from(moved.x).hypot(f32::from(moved.y)) < DRAG_THRESHOLD {
+                        return;
+                    }
+                    // An editor open on the capture is still writing its edits:
+                    // the drag starts on a later move, once the file has them.
+                    if this.model.read(cx).committing(id) {
+                        // One that failed tries again.
+                        this.model
+                            .update(cx, |stack, cx| stack.take_open_edits_for_drag(id, cx));
+                        return;
+                    }
+                    this.press = None;
+                    let Some((file, image, size)) =
+                        this.model.update(cx, |stack, _| stack.drag_file(id))
+                    else {
+                        return;
+                    };
+                    if native::begin_file_drag(window, id, &file, &image, size) {
+                        tracing::info!("screenshot card drag started");
+                        this.held = None;
+                        this.update_stack(cx, |stack, cx| {
+                            stack.set_hovered(id, false, cx);
+                            stack.drag_started(id, cx);
+                        });
+                    }
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, _, window, cx| this.context_menu(id, false, window, cx)),
@@ -1973,7 +2003,10 @@ impl CardView {
         // over the cards dropping into its place.
         let element = match card.slot_bottom {
             Some(bottom) => {
-                let holder = div().absolute().bottom(px(bottom + below)).child(card_element);
+                let holder = div()
+                    .absolute()
+                    .bottom(px(bottom + below))
+                    .child(card_element);
                 match side {
                     settings::Side::Left => holder.left(px(layout::EDGE)),
                     settings::Side::Right => holder.right(px(layout::EDGE)),
@@ -2017,19 +2050,16 @@ impl CardView {
                         .object_fit(ObjectFit::Cover),
                 )
             })
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .bg(gpui::white().opacity(0.45)),
-            )
+            .child(div().absolute().inset_0().bg(gpui::white().opacity(0.45)))
             .child(
                 svg()
                     .path("icons/chevron-up.svg")
                     .size(px(18.))
                     .text_color(gpui::black()),
             )
-            .tooltip(move |_, cx| ui::Tooltip::new(&theme, tr::screenshot_card::show_tooltip()).view(cx))
+            .tooltip(move |_, cx| {
+                ui::Tooltip::new(&theme, tr::screenshot_card::show_tooltip()).view(cx)
+            })
             .on_click(cx.listener(|this, _, _, cx| {
                 this.update_stack(cx, |stack, cx| stack.set_folded(false, cx));
             }))
@@ -2127,7 +2157,11 @@ impl Render for CardView {
                     anim::progress(
                         since,
                         now,
-                        if hiding { anim::HIDE } else { anim::RESTORE_TIME },
+                        if hiding {
+                            anim::HIDE
+                        } else {
+                            anim::RESTORE_TIME
+                        },
                     )
                 };
                 animating |= p < 1.;
@@ -2358,9 +2392,7 @@ fn upload_ring(spin: Option<f32>, color: Hsla) -> impl IntoElement {
 /// Copy Text: the text in the card's capture as last edited.
 fn extract_text(stack: &mut Stack, id: u64, cx: &mut Context<Stack>) {
     let recognize = super::hooks(cx).extract_text;
-    let image = stack
-        .card(id)
-        .and_then(|card| card.ready_content());
+    let image = stack.card(id).and_then(|card| card.ready_content());
     if let (Some(recognize), Some(image)) = (recognize, image) {
         cx.defer(move |cx| recognize(image, cx));
     }
@@ -2637,7 +2669,9 @@ mod ring_tests {
         assert!((ring_angle(half, false) - (std::f32::consts::PI + top)).abs() < 1e-3);
         let whole = Duration::from_secs_f32(RING_TURN * 3.);
         let turned = ring_angle(whole, false);
-        assert!((turned - top).abs() < 1e-3 || (turned - (std::f32::consts::TAU + top)).abs() < 1e-3);
+        assert!(
+            (turned - top).abs() < 1e-3 || (turned - (std::f32::consts::TAU + top)).abs() < 1e-3
+        );
         assert_eq!(ring_angle(half, true), top);
     }
 }

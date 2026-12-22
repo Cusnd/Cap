@@ -2,7 +2,7 @@
 //! 0.6.0 and earlier (the Tauri app, still downloadable and able to open the
 //! same data after a downgrade).
 //!
-//! Two files, both inside `so.cap.desktop`'s app-data dir:
+//! Two files, both inside the current profile's app-data dir:
 //!
 //! - `gpui-state.json` -- ours. The Tauri app kept the camera window's chrome
 //!   state in the webview's `localStorage` (`cameraWindowState`); there is no
@@ -216,11 +216,19 @@ pub struct ExportPrefs {
 
 pub(crate) use cap_cli_install::app_data_override;
 
-/// `so.cap.desktop`'s app-data dir -- where both stores live.
-///
-/// The identifier every Cap release has used (`so.cap.desktop`), resolved
-/// the way each OS's app-data convention spells it, so recordings and
-/// settings from 0.6.0 and earlier are found where those builds left them.
+pub(crate) const PROFILE_ID: &str = if cfg!(windows) {
+    "so.cap.desktop.local"
+} else {
+    "so.cap.desktop"
+};
+
+pub(crate) const MAIN_TITLE: &str = if cfg!(windows) { "Cap Local" } else { "Cap" };
+pub(crate) const SETTINGS_TITLE: &str = if cfg!(windows) {
+    "Cap Local Settings"
+} else {
+    "Cap Settings"
+};
+
 pub fn app_data_dir() -> PathBuf {
     if let Some(dir) = app_data_override() {
         return dir;
@@ -238,10 +246,9 @@ pub fn app_data_dir() -> PathBuf {
     }
     #[cfg(target_os = "windows")]
     {
-        std::env::var_os("APPDATA")
-            .map(PathBuf::from)
+        dirs::data_local_dir()
             .unwrap_or_else(|| PathBuf::from("."))
-            .join("so.cap.desktop")
+            .join(PROFILE_ID)
     }
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
@@ -251,7 +258,7 @@ pub fn app_data_dir() -> PathBuf {
                 PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| ".".into()))
                     .join(".local/share")
             });
-        base.join("so.cap.desktop")
+        base.join(PROFILE_ID)
     }
 }
 
@@ -1213,8 +1220,8 @@ impl WindowExclusion {
 /// `DEFAULT_EXCLUDED_WINDOW_TITLES` in `general_settings.rs`, which is what
 /// the page's Reset button asks the backend for.
 pub const DEFAULT_EXCLUDED_WINDOW_TITLES: &[&str] = &[
-    "Cap",
-    "Cap Settings",
+    MAIN_TITLE,
+    SETTINGS_TITLE,
     "Cap Recording Controls",
     "Cap Camera",
     "Cap Window Capture Occluder",
@@ -1721,6 +1728,35 @@ pub fn set_recording_mode_slug(slug: &str) -> bool {
     set_store_setting(RECORDING_SETTINGS, "mode", Value::String(slug.to_string()))
 }
 
+#[cfg(any(windows, test))]
+pub(crate) fn initialize_local_profile() -> bool {
+    if tauri_store_path().exists() {
+        return true;
+    }
+    update_store(|store| {
+        if !store.is_empty() {
+            return false;
+        }
+        store.insert(
+            GENERAL_SETTINGS.to_string(),
+            serde_json::json!({
+                "hasCompletedStartup": true,
+                "hasCompletedOnboarding": true,
+                "uiLanguage": "zh-CN",
+                "updateDownloadPolicy": "never",
+                "enableTelemetry": false,
+                "autoCheckForUpdates": false,
+                "disableAutoOpenLinks": true
+            }),
+        );
+        store.insert(
+            RECORDING_SETTINGS.to_string(),
+            serde_json::json!({"mode": "studio"}),
+        );
+        true
+    })
+}
+
 pub fn has_completed_startup() -> bool {
     store_section(GENERAL_SETTINGS)
         .get("hasCompletedStartup")
@@ -1766,12 +1802,16 @@ pub fn install_profiles() -> [(&'static str, Map<String, Value>, bool); 3] {
         ("fresh", Map::new(), false),
         (
             "onboarded",
-            section(serde_json::json!({ "hasCompletedStartup": true, "hasCompletedOnboarding": true })),
+            section(
+                serde_json::json!({ "hasCompletedStartup": true, "hasCompletedOnboarding": true }),
+            ),
             true,
         ),
         (
             "started, not onboarded",
-            section(serde_json::json!({ "hasCompletedStartup": true, "hasCompletedOnboarding": false })),
+            section(
+                serde_json::json!({ "hasCompletedStartup": true, "hasCompletedOnboarding": false }),
+            ),
             true,
         ),
     ]
@@ -2793,6 +2833,31 @@ mod tests {
             let _ = std::fs::remove_file(&self.path);
             TEST_TAURI_STORE_PATH.with(|current| *current.borrow_mut() = None);
         }
+    }
+
+    #[test]
+    fn local_profile_initialization_preserves_user_choices_on_relaunch() {
+        let store = TempStore::new("local-profile", None);
+        assert!(initialize_local_profile());
+        assert!(has_completed_startup() && has_completed_onboarding());
+        assert_eq!(recording_mode_slug().as_deref(), Some("studio"));
+        let settings = GeneralSettings::load();
+        assert_eq!(settings.ui_language.as_deref(), Some("zh-CN"));
+        assert_eq!(settings.update_download_policy, UpdateDownloadPolicy::Never);
+        assert!(settings.disable_auto_open_links);
+        assert!(store.read().get("auth").is_none());
+        assert!(set_recording_mode_slug("screenshot"));
+        assert!(set_store_setting(
+            GENERAL_SETTINGS,
+            crate::i18n::SETTING_KEY,
+            Value::from("system")
+        ));
+        assert!(initialize_local_profile());
+        assert_eq!(recording_mode_slug().as_deref(), Some("screenshot"));
+        assert_eq!(
+            GeneralSettings::load().ui_language.as_deref(),
+            Some("system")
+        );
     }
 
     #[test]

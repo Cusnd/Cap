@@ -1,4 +1,3 @@
-
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
     MouseDownEvent, ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div,
@@ -144,7 +143,14 @@ impl ScreenshotEditorWindow {
                 this.hover_bar_tip(tip, *hovered, label.clone(), window, cx);
             }))
             .child(button)
-            .children(shown.map(|view| div().absolute().bottom_full().right_0().mb(px(8.)).child(view)))
+            .children(shown.map(|view| {
+                div()
+                    .absolute()
+                    .bottom_full()
+                    .right_0()
+                    .mb(px(8.))
+                    .child(view)
+            }))
             .into_any_element()
     }
 
@@ -157,7 +163,12 @@ impl ScreenshotEditorWindow {
         cx: &mut Context<Self>,
     ) {
         if !hovered {
-            if self.canvas.bar_tip.as_ref().is_some_and(|(shown, _)| *shown == tip) {
+            if self
+                .canvas
+                .bar_tip
+                .as_ref()
+                .is_some_and(|(shown, _)| *shown == tip)
+            {
                 self.canvas.bar_tip = None;
                 cx.notify();
             }
@@ -175,7 +186,12 @@ impl ScreenshotEditorWindow {
         }));
     }
 
-    pub(crate) fn commit_more_menu(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn commit_more_menu(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match self.canvas.more_actions.get(index) {
             Some(MoreAction::Share) => self.share_output(window, cx),
             Some(MoreAction::Pin) => self.pin_output(window, cx),
@@ -192,7 +208,12 @@ impl ScreenshotEditorWindow {
         }
     }
 
-    pub(crate) fn commit_zoom_menu(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn commit_zoom_menu(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match index {
             0 | 1 => {
                 let current = match self.canvas.zoom_target() {
@@ -211,7 +232,11 @@ impl ScreenshotEditorWindow {
         }
     }
 
-    pub(crate) fn render_bottom_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_bottom_bar(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = self.theme;
         let percent = self
             .preview_geometry()
@@ -220,18 +245,26 @@ impl ScreenshotEditorWindow {
         let zoom_cell = self.canvas.anchor(CanvasAnchor::Zoom);
         let zoom_button = super::anchored(
             zoom_cell,
-            super::pill(&theme, ui::EditorButton::plain(&theme, "screenshot-canvas-zoom")
-                .label(format!("{percent}%"))
-                .right_icon("icons/chevron-down.svg")
-                .right_icon_end(true)
-                .icon_size(px(12.))
-                .width(px(72.))
-                .height(px(28.))
-                .pressed(self.canvas.menu.as_ref().is_some_and(|(menu, _)| *menu == CanvasMenu::Zoom))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.toggle_canvas_menu(CanvasMenu::Zoom, CanvasAnchor::Zoom, window, cx);
-                }))),
+            super::pill(
+                &theme,
+                ui::EditorButton::plain(&theme, "screenshot-canvas-zoom")
+                    .label(format!("{percent}%"))
+                    .right_icon("icons/chevron-down.svg")
+                    .right_icon_end(true)
+                    .icon_size(px(12.))
+                    .width(px(72.))
+                    .height(px(28.))
+                    .pressed(
+                        self.canvas
+                            .menu
+                            .as_ref()
+                            .is_some_and(|(menu, _)| *menu == CanvasMenu::Zoom),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.toggle_canvas_menu(CanvasMenu::Zoom, CanvasAnchor::Zoom, window, cx);
+                    })),
+            ),
         );
 
         let (left_extra, middle, right) = match self.render_crop_bottom(cx) {
@@ -392,41 +425,56 @@ impl ScreenshotEditorWindow {
             let cell = self.canvas.anchor(CanvasAnchor::MoveImage);
             buttons.push(super::anchored(
                 cell,
-                super::pill(&theme, button(
-                    "screenshot-canvas-move-image",
-                    "icons/move.svg",
-                    tr::screenshot_canvas::add::move_image().into(),
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.toggle_canvas_menu(CanvasMenu::MoveImage, CanvasAnchor::MoveImage, window, cx);
-                }))),
-            ));
-        }
-        buttons.push(self.with_bar_tip(
-            BarTip::Copy,
-            format!("{} ({})", tr::screenshot_canvas::bottom::copy(), shortcut("⇧⌘C", "Ctrl+Shift+C")).into(),
-            super::pill(
-                &theme,
-                ui::EditorButton::plain(&theme, "screenshot-canvas-copy")
-                    .left_icon("icons/copy.svg")
-                    .icon_size(px(14.))
-                    .label(tr::screenshot_canvas::bottom::copy())
-                    .padding_x(px(10.))
-                    .height(px(28.))
-                    .disabled(busy)
+                super::pill(
+                    &theme,
+                    button(
+                        "screenshot-canvas-move-image",
+                        "icons/move.svg",
+                        tr::screenshot_canvas::add::move_image().into(),
+                    )
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
-                        this.copy_output(window, cx);
+                        this.toggle_canvas_menu(
+                            CanvasMenu::MoveImage,
+                            CanvasAnchor::MoveImage,
+                            window,
+                            cx,
+                        );
                     })),
+                ),
+            ));
+        }
+        buttons.push(
+            self.with_bar_tip(
+                BarTip::Copy,
+                format!(
+                    "{} ({})",
+                    tr::screenshot_canvas::bottom::copy(),
+                    shortcut("⇧⌘C", "Ctrl+Shift+C")
+                )
+                .into(),
+                super::pill(
+                    &theme,
+                    ui::EditorButton::plain(&theme, "screenshot-canvas-copy")
+                        .left_icon("icons/copy.svg")
+                        .icon_size(px(14.))
+                        .label(tr::screenshot_canvas::bottom::copy())
+                        .padding_x(px(10.))
+                        .height(px(28.))
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.copy_output(window, cx);
+                        })),
+                ),
+                cx,
             ),
-            cx,
-        ));
+        );
         let upload_label: gpui::SharedString = match self.export_status {
             ExportStatus::Idle => tr::screenshot_canvas::bottom::upload().into(),
             _ => upload_tooltip.clone(),
         };
-        if crate::store::auth_snapshot().is_upgraded() {
+        if !crate::main_window::LOCAL_ONLY && crate::store::auth_snapshot().is_upgraded() {
             buttons.push(
                 self.with_bar_tip(
                     BarTip::Upload,
@@ -479,43 +527,45 @@ impl ScreenshotEditorWindow {
                     cx,
                 ),
             );
-            buttons.push(
-                self.with_bar_tip(
-                    BarTip::Upload,
-                    tr::pro_link::tooltip().into(),
-                    super::pill(
-                        &theme,
-                        div()
-                            .id("screenshot-canvas-upload")
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.))
-                            .h(px(28.))
-                            .px(px(10.))
-                            .rounded(px(8.))
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.gray_12)
-                            .hover(|style| style.bg(theme.gray_4))
-                            .child(upload_label)
-                            .child(
-                                div()
-                                    .px(px(4.))
-                                    .rounded(px(4.))
-                                    .bg(theme.blue_4)
-                                    .text_color(theme.blue_11)
-                                    .text_size(px(10.))
-                                    .child(tr::pro_link::badge()),
-                            )
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.upload_output(window, cx);
-                            })),
+            if !crate::main_window::LOCAL_ONLY {
+                buttons.push(
+                    self.with_bar_tip(
+                        BarTip::Upload,
+                        tr::pro_link::tooltip().into(),
+                        super::pill(
+                            &theme,
+                            div()
+                                .id("screenshot-canvas-upload")
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.))
+                                .h(px(28.))
+                                .px(px(10.))
+                                .rounded(px(8.))
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.gray_12)
+                                .hover(|style| style.bg(theme.gray_4))
+                                .child(upload_label)
+                                .child(
+                                    div()
+                                        .px(px(4.))
+                                        .rounded(px(4.))
+                                        .bg(theme.blue_4)
+                                        .text_color(theme.blue_11)
+                                        .text_size(px(10.))
+                                        .child(tr::pro_link::badge()),
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.upload_output(window, cx);
+                                })),
+                        ),
+                        cx,
                     ),
-                    cx,
-                ),
-            );
+                );
+            }
         }
         if cfg!(target_os = "macos") || super::output::pin_hook(cx).is_some() {
             let cell = self.canvas.anchor(CanvasAnchor::More);
@@ -557,7 +607,12 @@ impl ScreenshotEditorWindow {
                     })
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
-                        this.toggle_canvas_menu(CanvasMenu::AddScreenshot, CanvasAnchor::AddScreenshot, window, cx);
+                        this.toggle_canvas_menu(
+                            CanvasMenu::AddScreenshot,
+                            CanvasAnchor::AddScreenshot,
+                            window,
+                            cx,
+                        );
                     })),
             ),
             ui::EditorButton::plain(&theme, "screenshot-canvas-background")
@@ -565,7 +620,9 @@ impl ScreenshotEditorWindow {
                 .icon_size(px(16.))
                 .pressed(self.canvas.background_open)
                 .accent(&theme)
-                .when(!hide_tips, |button| button.tooltip(&theme, tr::screenshot_canvas::header::background()))
+                .when(!hide_tips, |button| {
+                    button.tooltip(&theme, tr::screenshot_canvas::header::background())
+                })
                 .on_click(cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
                     this.toggle_background_panel(window, cx);
@@ -574,28 +631,36 @@ impl ScreenshotEditorWindow {
         ]
     }
 
-    pub(crate) fn render_save_buttons(&self, exporting: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(crate) fn render_save_buttons(
+        &self,
+        exporting: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let theme = self.theme;
         let busy = exporting || self.canvas.output.busy;
         let cell = self.canvas.anchor(CanvasAnchor::SaveAs);
         let hide_tips = self.canvas_tooltips_hidden();
-        let mut buttons = vec![
-            super::anchored(
-                cell,
-                super::pill(&theme, ui::EditorButton::plain(&theme, "screenshot-canvas-save-as")
+        let mut buttons = vec![super::anchored(
+            cell,
+            super::pill(
+                &theme,
+                ui::EditorButton::plain(&theme, "screenshot-canvas-save-as")
                     .label(tr::screenshot_canvas::save::save_as())
                     .padding_x(px(12.))
                     .height(px(28.))
                     .disabled(busy)
                     .when(!hide_tips, |button| {
-                        button.tooltip(&theme, super::editor_hints(cfg!(target_os = "macos")).export)
+                        button.tooltip(
+                            &theme,
+                            super::editor_hints(cfg!(target_os = "macos")).export,
+                        )
                     })
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
                         this.open_save_as(window, cx);
-                    }))),
+                    })),
             ),
-        ];
+        )];
         if !self.canvas.save_in_place {
             return buttons;
         }
@@ -604,18 +669,27 @@ impl ScreenshotEditorWindow {
                 .id("screenshot-canvas-done-tip")
                 .when(!hide_tips, |tip| {
                     tip.tooltip(move |_window, cx| {
-                        ui::Tooltip::new(&theme, super::editor_hints(cfg!(target_os = "macos")).done).view(cx)
+                        ui::Tooltip::new(
+                            &theme,
+                            super::editor_hints(cfg!(target_os = "macos")).done,
+                        )
+                        .view(cx)
                     })
                 })
                 .child(
-                    ui::Button::plain(&theme, "screenshot-canvas-done", ui::ButtonVariant::Blue, ui::ButtonSize::Sm)
-                        .label(tr::screenshot_editor::annotation::done())
-                        .height(px(28.))
-                        .disabled(busy)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.save_and_close(window, cx);
-                        })),
+                    ui::Button::plain(
+                        &theme,
+                        "screenshot-canvas-done",
+                        ui::ButtonVariant::Blue,
+                        ui::ButtonSize::Sm,
+                    )
+                    .label(tr::screenshot_editor::annotation::done())
+                    .height(px(28.))
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.save_and_close(window, cx);
+                    })),
                 )
                 .into_any_element(),
         );
@@ -638,7 +712,12 @@ impl ScreenshotEditorWindow {
                 super::model::Side::Top => (x, y, w, h * band),
                 super::model::Side::Bottom => (x, y + h * (1. - band), w, h * band),
                 super::model::Side::Left => (x, y + h * band, w * band, h * (1. - 2. * band)),
-                super::model::Side::Right => (x + w * (1. - band), y + h * band, w * band, h * (1. - 2. * band)),
+                super::model::Side::Right => (
+                    x + w * (1. - band),
+                    y + h * band,
+                    w * band,
+                    h * (1. - 2. * band),
+                ),
             };
             let active = hot == Some(side);
             div()
@@ -668,7 +747,13 @@ impl ScreenshotEditorWindow {
                 .child(super::combine::drop_zone_label(side))
                 .into_any_element()
         });
-        Some(div().absolute().inset_0().children(zones).into_any_element())
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .children(zones)
+                .into_any_element(),
+        )
     }
 
     pub(crate) fn render_canvas_overlays(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {

@@ -1,4 +1,3 @@
-
 pub(crate) mod apply;
 pub mod background;
 mod background_panel;
@@ -10,9 +9,9 @@ mod harness;
 pub mod model;
 pub mod output;
 pub mod settings;
-pub mod stale_edit;
 #[cfg(target_os = "macos")]
 pub(crate) mod share_mac;
+pub mod stale_edit;
 pub mod turn;
 pub mod window;
 pub mod window_shot;
@@ -111,7 +110,6 @@ pub fn source_image_path(bundle: &Path) -> Option<std::path::PathBuf> {
 
 pub(crate) type BoundsCell = Rc<Cell<Option<Bounds<Pixels>>>>;
 
-
 #[derive(Clone, Debug)]
 pub struct CanvasInfo {
     pub edit: CanvasEdit,
@@ -176,7 +174,10 @@ fn apply_canvas_within(
         Some(base) => match cap_gpui_kernels::codec::open_image(&bundle.join(base)) {
             Ok(flattened) => flattened,
             Err(error) => {
-                tracing::warn!(file = base, "the flattened image could not be read: {error}");
+                tracing::warn!(
+                    file = base,
+                    "the flattened image could not be read: {error}"
+                );
                 edit.base = None;
                 image
             }
@@ -232,7 +233,10 @@ fn apply_canvas_within(
             }
         }
     });
-    let layer_sizes = layers.iter().map(|(image, _, _)| image.dimensions()).collect();
+    let layer_sizes = layers
+        .iter()
+        .map(|(image, _, _)| image.dimensions())
+        .collect();
     let out = model::fit_within(
         model::render(image.into_rgba8(), &layers, &edit, inset)?,
         max_side,
@@ -256,7 +260,6 @@ fn record(bundle: &Path, info: CanvasInfo) {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .insert(bundle.to_path_buf(), info);
 }
-
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CanvasMenu {
@@ -424,9 +427,12 @@ pub(crate) fn anchored(cell: BoundsCell, child: impl gpui::IntoElement) -> gpui:
         .relative()
         .flex_shrink_0()
         .child(
-            canvas(move |bounds, _window, _cx| cell.set(Some(bounds)), |_, _, _, _| {})
-                .absolute()
-                .size_full(),
+            canvas(
+                move |bounds, _window, _cx| cell.set(Some(bounds)),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full(),
         )
         .child(child)
         .into_any_element()
@@ -581,7 +587,7 @@ impl ScreenshotEditorWindow {
                     self.print_output(window, cx);
                     true
                 }
-                ("u", false, _) => {
+                ("u", false, _) if !crate::main_window::LOCAL_ONLY => {
                     self.upload_output(window, cx);
                     true
                 }
@@ -643,11 +649,18 @@ impl ScreenshotEditorWindow {
             || self.active_popover.is_some()
             || self.tool_popover_open()
             || self.canvas.output.prompt_open
-            || self.canvas.crop.as_ref().is_some_and(|mode| mode.image_size_is_open())
+            || self
+                .canvas
+                .crop
+                .as_ref()
+                .is_some_and(|mode| mode.image_size_is_open())
     }
 
     pub(crate) fn canvas_menu_open(&self, menu: CanvasMenu) -> bool {
-        self.canvas.menu.as_ref().is_some_and(|(open, _)| *open == menu)
+        self.canvas
+            .menu
+            .as_ref()
+            .is_some_and(|(open, _)| *open == menu)
     }
 
     pub(crate) fn canvas_has_changes(&self) -> bool {
@@ -731,7 +744,6 @@ impl ScreenshotEditorWindow {
         cx.notify();
     }
 
-
     pub(crate) fn toggle_canvas_menu(
         &mut self,
         menu: CanvasMenu,
@@ -739,7 +751,12 @@ impl ScreenshotEditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.canvas.menu.as_ref().is_some_and(|(open, _)| *open == menu) {
+        if self
+            .canvas
+            .menu
+            .as_ref()
+            .is_some_and(|(open, _)| *open == menu)
+        {
             self.canvas.menu = None;
             cx.notify();
             return;
@@ -749,9 +766,13 @@ impl ScreenshotEditorWindow {
         let state = match self.canvas.anchor_bounds(anchor) {
             Some(bounds) => {
                 let mut state = ui::MenuState::anchored(bounds, &items);
-                if matches!(menu, CanvasMenu::Zoom | CanvasMenu::MoveImage | CanvasMenu::More) {
+                if matches!(
+                    menu,
+                    CanvasMenu::Zoom | CanvasMenu::MoveImage | CanvasMenu::More
+                ) {
                     let height = gpui::px(items.len() as f32 * 24. + 10.);
-                    state.origin = gpui::point(bounds.origin.x, bounds.origin.y - height - gpui::px(4.));
+                    state.origin =
+                        gpui::point(bounds.origin.x, bounds.origin.y - height - gpui::px(4.));
                 } else {
                     state.origin.y += gpui::px(4.);
                 }

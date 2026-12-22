@@ -75,7 +75,7 @@ const INSTALLED_APP: &str = "/Applications/Cap.app";
 /// macOS uses `~/Library/Logs/so.cap.desktop` -- the same directory the Tauri
 /// app writes into, so a user handing over "the Cap logs folder" hands over
 /// both apps' logs -- and every other platform uses
-/// `<local data>/so.cap.desktop/logs`, matching `main.rs` over there.
+/// `<local data>/<profile>/logs`.
 pub fn logs_dir() -> PathBuf {
     if let Ok(directory) = std::env::var("CAP_GPUI_LOG_DIR")
         && !directory.trim().is_empty()
@@ -96,7 +96,7 @@ pub fn logs_dir() -> PathBuf {
     {
         dirs::data_local_dir()
             .unwrap_or_else(|| PathBuf::from("."))
-            .join("so.cap.desktop")
+            .join(crate::store::PROFILE_ID)
             .join("logs")
     }
 }
@@ -512,8 +512,11 @@ pub fn run_sync_test(
 
     // Wrapped before anything else can fail: every early return from here on
     // has to take the child with it.
+    let mut command = Command::new(binary);
+    #[cfg(windows)]
+    command.env("CAP_GPUI_APP_DATA_DIR", crate::store::app_data_dir());
     let mut child = ChildGuard(
-        Command::new(binary)
+        command
             .args(sync_test_args(options))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

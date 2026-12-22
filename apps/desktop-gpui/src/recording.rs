@@ -24,6 +24,9 @@ use kameo::{Actor, actor::ActorRef};
 
 pub use cap_recording::feeds::camera::DeviceOrModelID;
 
+#[cfg(windows)]
+mod instant_drive;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordingMode {
     Studio,
@@ -31,8 +34,13 @@ pub enum RecordingMode {
 }
 
 impl RecordingMode {
+    fn uses_drive(self) -> bool {
+        cfg!(windows) && crate::main_window::LOCAL_ONLY && self == Self::Instant
+    }
+
     pub(crate) fn instant_account(self) -> Option<crate::auth::UploadRequestContext> {
         match self {
+            Self::Instant if self.uses_drive() => None,
             Self::Instant => crate::auth::UploadRequestContext::for_recording(),
             Self::Studio => None,
         }
@@ -157,6 +165,9 @@ impl StartConfig {
     }
 
     fn instant_resolution(&self, settings: &crate::store::GeneralSettings) -> anyhow::Result<u32> {
+        if self.mode.uses_drive() {
+            return Ok(settings.instant_mode_max_resolution);
+        }
         let account = self
             .instant_account
             .as_ref()
@@ -232,6 +243,8 @@ pub struct ActiveRecording {
     countdown_project: Option<Arc<std::fs::File>>,
     start_gate: Option<cap_recording::RecordingStartGate>,
     instant_upload: Option<SharedInstantUpload>,
+    #[cfg(windows)]
+    instant_drive: Option<instant_drive::Live>,
     instant_share_link: Option<String>,
     instant_video_id: Option<String>,
     #[cfg(target_os = "linux")]
@@ -1360,6 +1373,15 @@ impl ActiveRecording {
         self.instant_share_link.as_deref()
     }
 
+    #[cfg(windows)]
+    pub(crate) fn drive_result(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<Option<Result<String, String>>>> {
+        self.instant_drive
+            .as_ref()
+            .map(instant_drive::Live::subscribe)
+    }
+
     pub(crate) fn instant_video_id(&self) -> Option<&str> {
         self.instant_video_id.as_deref()
     }
@@ -1949,6 +1971,8 @@ impl ActiveRecording {
             }
             Handle::Instant(handle) => {
                 let mut stopped_or_joined = false;
+                #[cfg(windows)]
+                let mut drive = self.instant_drive;
                 let result = async {
                     let upload_speed = instant_upload
                         .as_ref()
@@ -1970,6 +1994,11 @@ impl ActiveRecording {
                     };
                     stopped_or_joined = true;
                     let metadata_result = match instant_upload.as_ref() {
+                        #[cfg(windows)]
+                        None if drive.is_some() => instant_drive::save_metadata(
+                            &self.project_dir,
+                            cap_project::InstantRecordingMeta::InProgress { recording: false },
+                        ),
                         Some(upload) => {
                             let project = self.project_dir.clone();
                             let lock = upload.shared_metadata_lock();
@@ -1993,9 +2022,10 @@ impl ActiveRecording {
                     let project_path = completed.project_path.clone();
                     cap_recording::instant_video::ensure_finished(&project_path.join("content"))
                         .map_err(anyhow::Error::msg)?;
-                    let upload = instant_upload
-                        .as_mut()
-                        .ok_or_else(|| anyhow!("instant recording has no upload session"))?;
+                    #[cfg(windows)]
+                    if let Some(drive) = drive.as_mut() {
+                        drive.drain().await;
+                    }
 
                     let display_dir = project_path.join("content/display");
                     let audio_dir = project_path.join("content/audio");
@@ -2031,7 +2061,15 @@ impl ActiveRecording {
                         return Err(anyhow!("instant recording has no finalized output"));
                     }
 
-                    persist_instant_meta(&completed, upload.video(), upload.metadata_lock())?;
+                    match instant_upload.as_ref() {
+                        #[cfg(windows)]
+                        None if drive.is_some() => instant_drive::save_metadata(
+                            &project_path,
+                            completed.meta.clone(),
+                        )?,
+                        Some(upload) => persist_instant_meta(&completed, upload.video(), upload.metadata_lock())?,
+                        None => return Err(anyhow!("instant recording has no upload session")),
+                    }
 
                     // The Tauri app builds the instant thumbnail by concatenating
                     // `content/display`'s init segment with the first media
@@ -2051,6 +2089,7 @@ impl ActiveRecording {
                     crate::instant_integrity::require_finished(&completed.project_path.join("content"))
                         .map_err(anyhow::Error::msg)?;
                     if !preserve_local
+                        && let Some(upload) = instant_upload.as_mut()
                         && let Some(size) = completed.screen_output_size
                         && let Some(reading) = upload_speed
                     {
@@ -2098,6 +2137,10 @@ impl ActiveRecording {
                 let project = result?;
                 crate::instant_integrity::require_finished(&project.join("content"))
                     .map_err(anyhow::Error::msg)?;
+                #[cfg(windows)]
+                if let Some(drive) = drive {
+                    drive.publish(project.join("content/output.mp4"), self._in_progress);
+                }
                 Ok(project)
             }
         }
@@ -3363,7 +3406,14 @@ async fn start_with_inputs(
             cap_recording::studio_recording::AUDIO_ONLY_NEEDS_A_SOURCE
         ));
     }
-    if config.mode == RecordingMode::Instant {
+    if config.mode.uses_drive() {
+        #[cfg(windows)]
+        anyhow::ensure!(
+            crate::drive_oauth::is_connected(),
+            "请先在设置中连接 Google Drive，再开始极速录制。"
+        );
+        anyhow::ensure!(!config.target.is_audio_only(), "仅录音请使用工作室模式。");
+    } else if config.mode == RecordingMode::Instant {
         config
             .instant_account
             .as_ref()
@@ -3371,6 +3421,13 @@ async fn start_with_inputs(
             .recording_auth()?;
     }
 
+    #[cfg(windows)]
+    let drive_plan = config
+        .mode
+        .uses_drive()
+        .then(crate::drive_stream::UploadPlan::capture)
+        .transpose()
+        .map_err(anyhow::Error::msg)?;
     let project_dir = create_project_dir(&config.target, config.mode)?;
     let project_name = project_dir
         .file_stem()
@@ -3384,7 +3441,7 @@ async fn start_with_inputs(
         .map(str::to_string);
 
     let mut recording_limit = None;
-    let pre_created_video = if config.mode == RecordingMode::Instant {
+    let pre_created_video = if config.mode == RecordingMode::Instant && !config.mode.uses_drive() {
         let prepared = crate::upload::prepare_instant_upload(
             matches!(config.target, ScreenCaptureTarget::CameraOnly),
             project_name,
@@ -3415,6 +3472,8 @@ async fn start_with_inputs(
         config,
         project_dir,
         pre_created_video.clone(),
+        #[cfg(windows)]
+        drive_plan,
         #[cfg(target_os = "linux")]
         attempt.clone(),
     )
@@ -3500,6 +3559,7 @@ async fn start_attempt_with_upload(
     mut config: StartConfig,
     project_dir: PathBuf,
     pre_created_video: Option<cap_project::VideoUploadInfo>,
+    #[cfg(windows)] drive_plan: Option<crate::drive_stream::UploadPlan>,
     #[cfg(target_os = "linux")] attempt: Option<InstantAttempt>,
 ) -> anyhow::Result<ActiveRecording> {
     // The selected camera stays selected for the next video recording, but an
@@ -3682,6 +3742,8 @@ async fn start_attempt_with_upload(
         excluded
     };
     let mut instant_upload = None;
+    #[cfg(windows)]
+    let mut instant_drive = None;
     // Focus in the picker and the window capture style setting are the same
     // stored choice; recording reads it here, as it starts.
     // Instant draws a picture the way it draws a camera, by recording the
@@ -3794,6 +3856,16 @@ async fn start_attempt_with_upload(
                     .context("instant recording actor")?,
             );
             let setup = (|| {
+                #[cfg(windows)]
+                if let Some(plan) = drive_plan {
+                    instant_drive = Some(instant_drive::Live::start(
+                        &project_dir,
+                        handle.take_segment_rx(),
+                        mic_lock.is_some() || config.system_audio,
+                        plan,
+                    )?);
+                    return Ok(None);
+                }
                 let video = pre_created_video
                     .ok_or_else(|| anyhow!("instant recording has no reserved upload"))?;
                 let segment_rx = handle.take_segment_rx();
@@ -3818,11 +3890,12 @@ async fn start_attempt_with_upload(
                     metadata_lock,
                     Some(crate::upload::CompletionAuthorization::new()),
                 )
+                .map(Some)
                 .map_err(anyhow::Error::msg)
             })();
             #[cfg(windows)]
             let setup = finish_windows_startup_setup(setup, handle.cancel()).await;
-            instant_upload = Some(setup?);
+            instant_upload = setup?;
             Handle::Instant(handle)
         }
     };
@@ -3886,6 +3959,8 @@ async fn start_attempt_with_upload(
         project_dir,
         start_gate: config.start_gate.clone(),
         instant_upload,
+        #[cfg(windows)]
+        instant_drive,
         instant_share_link,
         instant_video_id,
         #[cfg(target_os = "linux")]

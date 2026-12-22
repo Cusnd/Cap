@@ -36,6 +36,7 @@ use super::{
 };
 use crate::{
     i18n::tr,
+    main_window::LOCAL_ONLY,
     meetings::{
         AiAccess, GenerateOptions, MeetingError, MeetingEvent, Meetings, NotesError, NotesStage,
         StartSource,
@@ -990,8 +991,10 @@ impl Pane {
             // Nothing on disk to protect.
             self.notes_save.loaded = true;
             self.enhanced_save.loaded = true;
-            self.notes.update(cx, |e, cx| e.set_read_only(read_only, cx));
-            self.enhanced.update(cx, |e, cx| e.set_read_only(read_only, cx));
+            self.notes
+                .update(cx, |e, cx| e.set_read_only(read_only, cx));
+            self.enhanced
+                .update(cx, |e, cx| e.set_read_only(read_only, cx));
             return;
         };
         let want_enhanced = has_enhanced && !self.streaming;
@@ -999,7 +1002,8 @@ impl Pane {
             // No saved summary to read: Cap is writing it (the stream is the
             // page) or there is none yet.
             self.enhanced_save.loaded = true;
-            self.enhanced.update(cx, |e, cx| e.set_read_only(read_only, cx));
+            self.enhanced
+                .update(cx, |e, cx| e.set_read_only(read_only, cx));
         }
         let started = self.switch_started;
         // The saves just flushed may be this note's own edits (left and
@@ -1044,7 +1048,8 @@ impl Pane {
                                 this.set_enhanced(document, cx);
                             }
                             this.enhanced_save.loaded = true;
-                            this.enhanced.update(cx, |e, cx| e.set_read_only(trashed, cx));
+                            this.enhanced
+                                .update(cx, |e, cx| e.set_read_only(trashed, cx));
                         }
                         Err(error) => {
                             tracing::warn!(%error, "could not load the summary; kept read-only");
@@ -1117,7 +1122,8 @@ impl Pane {
                             this.set_enhanced(document, cx);
                         }
                         this.enhanced_save.loaded = true;
-                        this.enhanced.update(cx, |e, cx| e.set_read_only(trashed, cx));
+                        this.enhanced
+                            .update(cx, |e, cx| e.set_read_only(trashed, cx));
                     }
                     Err(error) => {
                         tracing::warn!(%error, "could not load the summary; kept read-only");
@@ -1289,6 +1295,9 @@ impl Pane {
     }
 
     fn refresh_access(&mut self, cx: &mut Context<Self>) -> bool {
+        if LOCAL_ONLY {
+            return false;
+        }
         let Some(meetings) = Meetings::try_global(cx) else {
             return false;
         };
@@ -1334,6 +1343,9 @@ impl Pane {
     }
 
     fn card_for(&self, cx: &App) -> Option<CardKind> {
+        if LOCAL_ONLY {
+            return None;
+        }
         ai_note::card_kind(self.access, self.trial_remaining, self.note_state(cx))
     }
 
@@ -1793,9 +1805,7 @@ impl Pane {
                 let page = self.transcript.read(cx).lead_width();
                 let editor = self.has_enhanced().then(|| {
                     if page > px(0.) {
-                        let height = self
-                            .enhanced
-                            .update(cx, |e, _| e.fit_height(page, window));
+                        let height = self.enhanced.update(cx, |e, _| e.fit_height(page, window));
                         gpui::AnyView::from(self.enhanced.clone())
                             .cached(StyleRefinement::default().w_full().h(height))
                             .into_any_element()
@@ -2798,7 +2808,12 @@ impl Pane {
     }
 
     pub fn write_notes(&mut self, options: Option<GenerateOptions>, cx: &mut Context<Self>) {
-        if !self.is_meeting() || self.streaming || self.generation.is_some() || self.is_trashed() {
+        if LOCAL_ONLY
+            || !self.is_meeting()
+            || self.streaming
+            || self.generation.is_some()
+            || self.is_trashed()
+        {
             return;
         }
         if self.has_enhanced() && self.enhanced_edited {
@@ -3345,13 +3360,17 @@ fn language_entries(current: &Language, next_note_only: bool) -> Vec<Entry<PaneA
         entries.push(Entry::disabled(tr::documents::panel::mic_next_note()));
         entries.push(Entry::separator());
     }
-    entries.extend(crate::editor_tabs::CAPTION_LANGUAGES.iter().map(|(code, label)| {
-        let checked = match current {
-            Language::Auto => *code == "auto",
-            Language::Code(c) => c == code,
-        };
-        Entry::new(label(), PaneAction::Language((*code).to_string())).checked(checked)
-    }));
+    entries.extend(
+        crate::editor_tabs::CAPTION_LANGUAGES
+            .iter()
+            .map(|(code, label)| {
+                let checked = match current {
+                    Language::Auto => *code == "auto",
+                    Language::Code(c) => c == code,
+                };
+                Entry::new(label(), PaneAction::Language((*code).to_string())).checked(checked)
+            }),
+    );
     entries
 }
 
@@ -3825,8 +3844,8 @@ impl Pane {
                                 },
                             ))
                         }),
-                    )
-                });
+                )
+            });
         div()
             .w_full()
             .flex()
@@ -3948,7 +3967,8 @@ impl Pane {
         } else {
             tr::documents::tabs::notes()
         };
-        let regen = self.view == View::Generated
+        let regen = !LOCAL_ONLY
+            && self.view == View::Generated
             && !self.streaming
             && self.has_enhanced()
             && !self.is_trashed();
@@ -4367,6 +4387,9 @@ impl Pane {
     }
 
     fn live_line(&self, cx: &App) -> Option<ai_note::LiveLine> {
+        if LOCAL_ONLY {
+            return None;
+        }
         let doc = self.doc.as_ref()?;
         ai_note::live_line(
             self.access,
@@ -5559,13 +5582,11 @@ impl Render for HeaderView {
         .top_0()
         .left_0()
         .size_full();
-        div().w_full().flex().flex_col().child(
-            div()
-                .w_full()
-                .relative()
-                .children(header)
-                .child(probe),
-        )
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(div().w_full().relative().children(header).child(probe))
     }
 }
 

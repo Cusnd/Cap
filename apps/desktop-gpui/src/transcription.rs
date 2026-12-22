@@ -327,17 +327,13 @@ fn transcription_model<'a>(
         .ok_or_else(|| format!("{PARAKEET_UNSUPPORTED_LANGUAGE} {language}"))
 }
 
-/// Tauri's `appLocalDataDir()` for the `so.cap.desktop` identifier: on macOS
-/// `~/Library/Application Support`, on Windows `%LOCALAPPDATA%` (deliberately
-/// *not* the roaming dir [`store::app_data_dir`] uses), on Linux
-/// `$XDG_DATA_HOME`/`~/.local/share`.
 fn app_local_data_dir() -> PathBuf {
     if let Some(dir) = store::app_data_override() {
         return dir;
     }
     dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("so.cap.desktop")
+        .join(store::PROFILE_ID)
 }
 
 pub fn models_dir() -> PathBuf {
@@ -4269,7 +4265,7 @@ mod tests {
         if let Some(dir) = store::app_data_override() {
             assert_eq!(base, dir.join("transcription_models"));
         } else {
-            assert!(base.ends_with("so.cap.desktop/transcription_models"));
+            assert!(base.ends_with(PathBuf::from(store::PROFILE_ID).join("transcription_models")));
         }
         assert_eq!(model_path(NANO_MODEL), base.join("cohere-nano-metal-v1"));
         assert_eq!(model_path("best"), base.join("parakeet-best"));

@@ -51,8 +51,22 @@ impl MeetingWindows {
 }
 
 pub fn init(cx: &mut App) {
+    if crate::main_window::LOCAL_ONLY {
+        if let Some(meetings) = crate::meetings::Meetings::try_global(cx) {
+            meetings.update(cx, |m, cx| {
+                m.update_settings(
+                    |settings| {
+                        settings.transcription.engine = cap_meetings::settings::Engine::Local;
+                        settings.notes.auto_generate = false;
+                    },
+                    cx,
+                );
+            });
+        }
+    } else {
+        cap_ai::init(cx);
+    }
     live::init(cx);
-    cap_ai::init(cx);
 }
 
 /// Brings a notes or setup window to the front with the keyboard, after

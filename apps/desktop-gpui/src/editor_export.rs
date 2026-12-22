@@ -27,6 +27,7 @@ use gpui::{
 };
 
 use crate::editor_window::EditorWindow;
+use crate::google_drive::{Saved, Target as DriveTarget};
 use crate::i18n::tr;
 use crate::sign_in::{SignIn, SignInEvent, SignInOrigin, SignInOutcome};
 use crate::store::{self, ExportPrefs};
@@ -62,16 +63,24 @@ const COMPRESSION_PRESETS: [(ExportCompression, fn() -> &'static str); 4] = [
 pub enum ExportDestination {
     File,
     Clipboard,
+    GoogleDrive,
     Link,
 }
 
 impl ExportDestination {
-    const ALL: &'static [Self] = &[Self::File, Self::Clipboard, Self::Link];
+    const ALL: &'static [Self] = if crate::main_window::LOCAL_ONLY && cfg!(windows) {
+        &[Self::File, Self::Clipboard, Self::GoogleDrive]
+    } else if crate::main_window::LOCAL_ONLY {
+        &[Self::File, Self::Clipboard]
+    } else {
+        &[Self::File, Self::Clipboard, Self::Link]
+    };
 
     fn label(self) -> &'static str {
         match self {
             Self::File => tr::editor::export::destination::file(),
             Self::Clipboard => tr::editor::export::destination::clipboard(),
+            Self::GoogleDrive => "Google Drive",
             Self::Link => tr::editor::export::destination::link(),
         }
     }
@@ -80,6 +89,7 @@ impl ExportDestination {
         match self {
             Self::File => "icons/folder.svg",
             Self::Clipboard => "icons/copy.svg",
+            Self::GoogleDrive => "icons/google-drive.svg",
             Self::Link => "icons/link.svg",
         }
     }
@@ -88,6 +98,7 @@ impl ExportDestination {
         match self {
             Self::File => "file",
             Self::Clipboard => "clipboard",
+            Self::GoogleDrive => "google-drive",
             Self::Link => "link",
         }
     }
@@ -95,6 +106,11 @@ impl ExportDestination {
     fn from_slug(slug: &str) -> Self {
         match slug {
             "clipboard" => Self::Clipboard,
+            "google-drive" | "google-drive-direct"
+                if crate::main_window::LOCAL_ONLY && cfg!(windows) =>
+            {
+                Self::GoogleDrive
+            }
             "link" => Self::Link,
             _ => Self::File,
         }
@@ -384,6 +400,8 @@ fn screen_enhancement(enhance: bool) -> cap_project::ScreenEnhancement {
 
 pub struct ExportUi {
     pub destination: ExportDestination,
+    drive_direct: bool,
+    drive_filename: Option<String>,
     pub format: ExportFormatKind,
     pub resolution: ExportResolution,
     pub fps: u32,
@@ -483,6 +501,9 @@ impl Quality {
 impl Drop for ExportUi {
     fn drop(&mut self) {
         self.estimate_cancel.store(true, Ordering::Release);
+        if self.destination == ExportDestination::GoogleDrive && self.drive_direct {
+            self.cancel.store(true, Ordering::Release);
+        }
     }
 }
 
@@ -529,7 +550,11 @@ impl ExportUi {
             link_compression: None,
             link_custom_bpp: None,
         });
-        Self::from_preferences(prefs)
+        let mut ui = Self::from_preferences(prefs);
+        if crate::main_window::LOCAL_ONLY && ui.destination == ExportDestination::Link {
+            ui.set_destination(ExportDestination::File);
+        }
+        ui
     }
 
     fn from_preferences(prefs: ExportPrefs) -> Self {
@@ -548,6 +573,8 @@ impl ExportUi {
         };
         Self {
             destination,
+            drive_direct: prefs.export_to != "google-drive",
+            drive_filename: None,
             format: ExportFormatKind::from_slug(&prefs.format),
             resolution: ExportResolution::from_slug(&prefs.resolution),
             fps: prefs.fps,
@@ -723,7 +750,11 @@ impl ExportUi {
                 self.format.slug().to_string()
             },
             fps: self.fps,
-            export_to: self.destination.slug().to_string(),
+            export_to: if self.destination == ExportDestination::GoogleDrive && self.drive_direct {
+                "google-drive-direct".to_string()
+            } else {
+                self.destination.slug().to_string()
+            },
             resolution: self.resolution.label().to_string(),
             compression: format!("{:?}", file_quality.compression),
             optimize_filesize: self.optimize_filesize,
@@ -1365,6 +1396,9 @@ impl EditorWindow {
             self.start_audio_export(pretty_name, window, cx);
             return;
         }
+        if crate::main_window::LOCAL_ONLY && ui.destination == ExportDestination::Link {
+            ui.set_destination(ExportDestination::File);
+        }
         if ui.destination == ExportDestination::Link {
             let sign_in = SignIn::global(cx);
             if sign_in.read(cx).is_pending() {
@@ -1391,6 +1425,15 @@ impl EditorWindow {
             .map(estimated_working_bytes)
             .unwrap_or(0);
         let destination = ui.destination;
+        let drive_target = (destination == ExportDestination::GoogleDrive).then(|| {
+            if ui.drive_direct {
+                DriveTarget::Direct
+            } else {
+                DriveTarget::Folder(crate::google_drive::folder())
+            }
+        });
+        ui.drive_filename = None;
+        ui.share_link = None;
         let format = ui.format;
         let cursor_only = ui.cursor_only;
         let fps = ui.fps;
@@ -1418,14 +1461,41 @@ impl EditorWindow {
         cx.notify();
 
         ui.export_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let save_path = if destination == ExportDestination::File {
-                let ext = if cursor_only {
-                    "mov"
-                } else if format == ExportFormatKind::Gif {
-                    "gif"
-                } else {
-                    "mp4"
-                };
+            let ext = if cursor_only {
+                "mov"
+            } else if format == ExportFormatKind::Gif {
+                "gif"
+            } else {
+                "mp4"
+            };
+            let drive = if let Some(target) = drive_target {
+                let reserved = if matches!(target, DriveTarget::Direct) { 16 } else { 8 };
+                let stem = export_name_stem(&pretty_name, ext.len() + reserved);
+                let prepared = cx.background_executor().spawn(async move {
+                    crate::google_drive::Export::prepare(target, stem, ext)
+                }).await;
+                match prepared {
+                    Ok(export) => Some(export),
+                    Err(error) => {
+                        let _ = this.update_in(cx, |this, window, cx| {
+                            if let Some(ui) = this.export.as_mut()
+                                && Arc::ptr_eq(&ui.cancel, &cancel)
+                            {
+                                ui.phase = ExportPhase::Failed;
+                                ui.error = Some(error);
+                            }
+                            cx.notify();
+                            this.finish_requested_export_close(window, cx);
+                        });
+                        return;
+                    }
+                }
+            } else {
+                None
+            };
+            let save_path = if let Some(drive) = drive.as_ref() {
+                Some(drive.render_path())
+            } else if destination == ExportDestination::File {
                 let default = export_file_name(&pretty_name, ext);
                 let chosen: Result<Option<PathBuf>, String> = match std::env::var_os("CAP_GPUI_AUTO_EXPORT") {
                     Some(path) => Ok(Some(PathBuf::from(path))),
@@ -1547,8 +1617,29 @@ impl EditorWindow {
                     .await;
             }
 
-            match export.await {
-                Ok(Ok(path)) => {
+            let result = match (export.await, drive) {
+                (Ok(Ok(path)), Some(drive)) => {
+                    Ok(save_drive_export(&this, cx, drive, path, cancel.clone()).await)
+                }
+                (result, _) => result.map(|value| value.map(Saved::Local)),
+            };
+            match result {
+                Ok(Ok(Saved::Cloud(upload))) => {
+                    tracing::info!("Google Drive upload verified");
+                    crate::app_sounds::play_notification();
+                    let _ = this.update(cx, |this, cx| {
+                        if let Some(ui) = this.export.as_mut()
+                            && Arc::ptr_eq(&ui.cancel, &cancel)
+                        {
+                            ui.rendered = ui.total_frames;
+                            ui.drive_filename = Some(upload.name);
+                            ui.share_link = Some(upload.url);
+                            ui.phase = ExportPhase::Done;
+                            cx.notify();
+                        }
+                    });
+                }
+                Ok(Ok(Saved::Local(path))) => {
                     tracing::info!(path = %path.display(), "editor export completed");
                     if destination == ExportDestination::Clipboard {
                         let _ = this.update(cx, |this, cx| {
@@ -1567,6 +1658,9 @@ impl EditorWindow {
                         }
                         let _ = this.update(cx, |this, cx| {
                             if let Some(ui) = this.export.as_mut() {
+                                if destination == ExportDestination::GoogleDrive {
+                                    ui.rendered = ui.total_frames;
+                                }
                                 ui.phase = ExportPhase::Done;
                                 ui.output_path = Some(path);
                             }
@@ -3101,6 +3195,15 @@ impl EditorWindow {
                 Some("icons/copy.svg"),
                 true,
             ),
+            ExportDestination::GoogleDrive => (
+                if ui.drive_direct {
+                    "直接上传到 Google Drive"
+                } else {
+                    "保存到同步目录"
+                },
+                Some("icons/google-drive.svg"),
+                true,
+            ),
             ExportDestination::Link if sign_in_pending => {
                 (tr::editor::export::cta::cancel_sign_in(), None, false)
             }
@@ -3252,7 +3355,7 @@ impl EditorWindow {
                         };
                         let selected = ui.destination == dest;
                         let disabled = (dest == ExportDestination::Link && link_disabled)
-                            || (dest == ExportDestination::Clipboard
+                            || (dest != ExportDestination::File
                                 && ui.format == ExportFormatKind::Tracks);
                         let ink = Hsla::from(if selected {
                             editor.text_1
@@ -3306,20 +3409,109 @@ impl EditorWindow {
                             .child(div().max_w_full().truncate().child(label))
                     })),
             )
-            .when(link_disabled, |field| {
-                field.child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(Hsla::from(editor.text_3))
-                        .child(if ui.format == ExportFormatKind::Tracks {
-                            tr::editor::export::tracks::file_only()
-                        } else if ui.cursor_only {
-                            tr::editor::export::link_unavailable_cursor()
-                        } else {
-                            tr::editor::export::link_unavailable_transparent()
-                        }),
-                )
+            .when(ui.destination == ExportDestination::GoogleDrive, |field| {
+                let direct = ui.drive_direct;
+                let display = if direct {
+                    crate::drive_api::FOLDER.to_string()
+                } else {
+                    let path = crate::google_drive::folder();
+                    crate::streaming_mode::text(&path.to_string_lossy()).into_owned()
+                };
+                field
+                    .child(
+                        ui::SegmentedControl::editor(
+                            &theme,
+                            "export-drive-method",
+                            vec![
+                                ui::SegmentOption::new("直接上传", direct),
+                                ui::SegmentOption::new("同步目录", !direct),
+                            ],
+                        )
+                        .stretch()
+                        .item_height(px(SEGMENT_HEIGHT))
+                        .on_select(cx.listener(
+                            |this, index: &usize, _, cx| {
+                                if let Some(ui) = this.export.as_mut()
+                                    && !ui.phase.is_busy()
+                                {
+                                    ui.drive_direct = *index == 0;
+                                    ui.persist();
+                                    cx.notify();
+                                }
+                            },
+                        )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .p(px(11.))
+                            .rounded(px(10.))
+                            .bg(Hsla::from(editor.card_2))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .text_size(px(12.))
+                                    .text_color(Hsla::from(editor.text_1))
+                                    .child(
+                                        div()
+                                            .id("export-drive-path")
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_ellipsis_middle()
+                                            .child(display.clone())
+                                            .tooltip(move |_, cx| {
+                                                ui::Tooltip::new(&theme, display.clone()).view(cx)
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("export-drive-folder")
+                                            .cursor_pointer()
+                                            .text_color(Hsla::from(editor.accent_ink))
+                                            .child(if direct { "连接设置" } else { "更改" })
+                                            .on_click(|_, _, cx| {
+                                                crate::app_windows::open_settings(
+                                                    crate::settings_window::Page::Integrations,
+                                                    cx,
+                                                );
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(Hsla::from(editor.text_2))
+                                    .child(if direct {
+                                        "使用 Google Drive API 上传，沿用文件夹权限。"
+                                    } else {
+                                        "仅保存成片，由桌面版 Google Drive 同步。"
+                                    }),
+                            ),
+                    )
             })
+            .when(
+                link_disabled
+                    && (!crate::main_window::LOCAL_ONLY || ui.format == ExportFormatKind::Tracks),
+                |field| {
+                    field.child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(Hsla::from(editor.text_3))
+                            .child(if ui.format == ExportFormatKind::Tracks {
+                                tr::editor::export::tracks::file_only()
+                            } else if ui.cursor_only {
+                                tr::editor::export::link_unavailable_cursor()
+                            } else {
+                                tr::editor::export::link_unavailable_transparent()
+                            }),
+                    )
+                },
+            )
             .when(
                 ui.destination == ExportDestination::Link && self.sharing.is_some(),
                 |field| {
@@ -4259,11 +4451,31 @@ impl EditorWindow {
             ExportPhase::Copying if ui.destination == ExportDestination::Clipboard => {
                 tr::editor::export::phase::copying_to_clipboard()
             }
+            ExportPhase::Copying
+                if ui.destination == ExportDestination::GoogleDrive && ui.drive_direct =>
+            {
+                if ui.rendered == 99 {
+                    "正在核对云端文件"
+                } else {
+                    "正在上传到 Google Drive"
+                }
+            }
+            ExportPhase::Copying if ui.destination == ExportDestination::GoogleDrive => {
+                "正在写入 Google Drive 文件夹"
+            }
             ExportPhase::Copying => tr::editor::export::phase::saving_to_file(),
             ExportPhase::Uploading if ui.reuploading => tr::editor::export::phase::reuploading(),
             ExportPhase::Uploading => tr::editor::export::phase::uploading(),
             ExportPhase::Done if ui.destination == ExportDestination::Clipboard => {
                 tr::editor::export::phase::copied()
+            }
+            ExportPhase::Done
+                if ui.destination == ExportDestination::GoogleDrive && ui.drive_direct =>
+            {
+                "已上传到 Google Drive"
+            }
+            ExportPhase::Done if ui.destination == ExportDestination::GoogleDrive => {
+                "已保存到 Google Drive 文件夹"
             }
             ExportPhase::Done if ui.destination == ExportDestination::Link && ui.reuploading => {
                 tr::editor::export::phase::reupload_complete()
@@ -4331,6 +4543,41 @@ impl EditorWindow {
                             .font_weight(FontWeight::MEDIUM)
                             .text_center()
                             .child(heading),
+                    )
+                    .when(
+                        ui.phase == ExportPhase::Done
+                            && ui.destination == ExportDestination::GoogleDrive,
+                        |this| {
+                            let filename = ui
+                                .drive_filename
+                                .clone()
+                                .or_else(|| {
+                                    ui.output_path
+                                        .as_deref()
+                                        .and_then(Path::file_name)
+                                        .map(|name| name.to_string_lossy().into_owned())
+                                })
+                                .unwrap_or_default();
+                            this.child(
+                                div()
+                                    .max_w(px(300.))
+                                    .truncate()
+                                    .text_ellipsis_middle()
+                                    .text_size(px(12.))
+                                    .text_color(Hsla::from(editor.text_2))
+                                    .child(crate::streaming_mode::text(&filename).into_owned()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(Hsla::from(editor.text_2))
+                                    .child(if ui.drive_direct {
+                                        "文件校验通过。链接沿用原有访问权限。"
+                                    } else {
+                                        "云端同步进度请在桌面版 Google Drive 中查看。"
+                                    }),
+                            )
+                        },
                     )
                     .when(
                         ui.phase == ExportPhase::Done && ui.destination == ExportDestination::Link,
@@ -4427,18 +4674,21 @@ impl EditorWindow {
                         .detach();
                     })),
                 )
-                .when(ui.format.writes_video(), |this| {
-                    this.child(
-                        div()
-                            .max_w(px(300.))
-                            .pt(px(2.))
-                            .text_size(px(12.))
-                            .line_height(px(17.))
-                            .text_color(Hsla::from(editor.text_3))
-                            .text_center()
-                            .child(tr::editor::export::done::instant_hint()),
-                    )
-                })
+                .when(
+                    !crate::main_window::LOCAL_ONLY && ui.format.writes_video(),
+                    |this| {
+                        this.child(
+                            div()
+                                .max_w(px(300.))
+                                .pt(px(2.))
+                                .text_size(px(12.))
+                                .line_height(px(17.))
+                                .text_color(Hsla::from(editor.text_3))
+                                .text_center()
+                                .child(tr::editor::export::done::instant_hint()),
+                        )
+                    },
+                )
             })
             .when(
                 ui.phase == ExportPhase::Done || ui.phase == ExportPhase::Failed,
@@ -4460,9 +4710,14 @@ impl EditorWindow {
                     let retry = ui.clipboard_retry_path().is_some();
                     let file_done =
                         ui.phase == ExportPhase::Done && ui.destination == ExportDestination::File;
+                    let drive_done = ui.phase == ExportPhase::Done
+                        && ui.destination == ExportDestination::GoogleDrive
+                        && !ui.drive_direct;
                     let tracks = ui.format == ExportFormatKind::Tracks;
                     let link_done = ui.phase == ExportPhase::Done
-                        && ui.destination == ExportDestination::Link
+                        && (ui.destination == ExportDestination::Link
+                            || (ui.destination == ExportDestination::GoogleDrive
+                                && ui.drive_direct))
                         && ui.share_link.is_some();
                     let path = ui.output_path.clone();
                     let open_file = move |primary: bool| {
@@ -4495,6 +4750,20 @@ impl EditorWindow {
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.retry_clipboard_copy(window, cx);
                                     })),
+                            )
+                            .child(open_file(false))
+                        })
+                        .when(drive_done, |this| {
+                            let output = ui.output_path.clone();
+                            this.child(
+                                button("export-reveal-drive", true)
+                                    .icon("icons/google-drive.svg")
+                                    .label("在文件夹中显示")
+                                    .on_click(move |_, _, cx| {
+                                        if let Some(path) = output.as_ref() {
+                                            library::reveal_path(path, cx);
+                                        }
+                                    }),
                             )
                             .child(open_file(false))
                         })
@@ -4541,7 +4810,11 @@ impl EditorWindow {
                             .child(
                                 button("export-open-link", false)
                                     .icon("icons/link.svg")
-                                    .label(tr::editor::export::done::open_link())
+                                    .label(if ui.destination == ExportDestination::GoogleDrive {
+                                        "在 Drive 中打开"
+                                    } else {
+                                        tr::editor::export::done::open_link()
+                                    })
                                     .on_click(move |_, _, cx| {
                                         cx.open_url(&open);
                                     }),
@@ -4599,6 +4872,42 @@ fn preview_fit(avail_w: f32, avail_h: f32, image: Option<(f32, f32)>) -> (f32, f
     };
     let scale = (avail_w / iw).min(avail_h / ih);
     ((iw * scale).floor(), (ih * scale).floor())
+}
+
+async fn save_drive_export(
+    this: &gpui::WeakEntity<EditorWindow>,
+    cx: &mut gpui::AsyncWindowContext,
+    drive: crate::google_drive::Export,
+    rendered: PathBuf,
+    cancel: Arc<AtomicBool>,
+) -> Result<Saved, String> {
+    let update_progress = |cx: &mut gpui::AsyncWindowContext, percent| {
+        let _ = this.update(cx, |this, cx| {
+            if let Some(ui) = this.export.as_mut()
+                && Arc::ptr_eq(&ui.cancel, &cancel)
+            {
+                ui.phase = ExportPhase::Copying;
+                ui.total_frames = 100;
+                ui.rendered = percent;
+                cx.notify();
+            }
+        });
+    };
+    update_progress(cx, 0);
+    let (tx, rx) = flume::unbounded();
+    let stop = cancel.clone();
+    let copy = gpui_tokio::Tokio::spawn(cx, async move {
+        drive
+            .save(rendered, stop, move |percent| {
+                let _ = tx.send(percent);
+            })
+            .await
+    });
+    while let Ok(percent) = rx.recv_async().await {
+        update_progress(cx, percent);
+    }
+    copy.await
+        .map_err(|_| "Google Drive 保存任务意外结束。".to_owned())?
 }
 
 async fn confirm_export_resources(

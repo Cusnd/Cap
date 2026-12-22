@@ -268,6 +268,40 @@ struct GDrivePage {
     poll: Option<gpui::Task<()>>,
 }
 
+#[derive(Clone, Copy)]
+enum DriveAction {
+    Connect,
+    Check,
+    Disconnect,
+}
+
+#[derive(Default)]
+enum DriveConnection {
+    #[default]
+    Idle,
+    Pending(DriveAction),
+    Verified,
+    Failed(String),
+}
+
+#[derive(Default)]
+struct LocalDrivePage {
+    folder: PathBuf,
+    custom: bool,
+    busy: bool,
+    error: Option<String>,
+    connection: DriveConnection,
+    sharing_error: bool,
+}
+
+impl LocalDrivePage {
+    fn refresh(&mut self) {
+        self.folder = crate::google_drive::folder();
+        self.custom = crate::google_drive::is_custom();
+        self.error = None;
+    }
+}
+
 /// The per-field text inputs for one expanded rule's editor. Rebuilt whenever
 /// the rule's structure (conditions/actions lists, types) changes, because the
 /// fields are positional.
@@ -399,6 +433,7 @@ pub(crate) struct PagesState {
     storage: Option<StorageIntegrations>,
     s3: S3Page,
     gdrive: GDrivePage,
+    local_drive: LocalDrivePage,
 
     // Automations (automations.tsx)
     automations: AutomationsStore,
@@ -528,6 +563,7 @@ impl PagesState {
                 error: None,
                 poll: None,
             },
+            local_drive: LocalDrivePage::default(),
             automations: AutomationsStore::default(),
             automations_loaded: false,
             automations_save_failed: false,
@@ -589,6 +625,9 @@ impl SettingsWindow {
                 self.pages.license_error = None;
                 let input = self.pages.license_input.clone();
                 input.update(cx, |input, cx| input.set_text("", cx));
+            }
+            Page::Integrations if crate::main_window::LOCAL_ONLY => {
+                self.pages.local_drive.refresh();
             }
             Page::Integrations => {
                 self.pages.integrations_view = IntegrationsView::Index;
@@ -1004,11 +1043,9 @@ impl SettingsWindow {
 
 const SCREENSHOT_SHORTCUTS: [&str; 3] = ["screenshotArea", "screenshotWindow", "screenshotDisplay"];
 
-
-const RECORDING_SHORTCUTS: [&str; 8] = [
+const RECORDING_SHORTCUTS: [&str; 7] = [
     "startRecording",
     "startStudioRecording",
-    "startInstantRecording",
     "openRecordingPickerArea",
     "openRecordingPickerWindow",
     "openRecordingPickerDisplay",
@@ -1308,14 +1345,16 @@ pub(crate) fn shortcut_label(action: &str) -> &'static str {
             tr::text_capture::shortcuts::without_line_breaks()
         }
         crate::pinned_screenshots::PIN_LAST_HOTKEY => tr::pinned_screenshots::shortcuts::pin_last(),
-        crate::pinned_screenshots::TOGGLE_PINS_HOTKEY => tr::pinned_screenshots::shortcuts::toggle(),
+        crate::pinned_screenshots::TOGGLE_PINS_HOTKEY => {
+            tr::pinned_screenshots::shortcuts::toggle()
+        }
         crate::pinned_screenshots::CLOSE_ALL_PINS_HOTKEY => {
             tr::pinned_screenshots::shortcuts::close_all()
         }
-        other => crate::screenshot_entry::ShotAction::from_store_key(other).map_or_else(
-            tr::settings::shortcuts::label::fallback,
-            |action| action.settings_label(),
-        ),
+        other => crate::screenshot_entry::ShotAction::from_store_key(other)
+            .map_or_else(tr::settings::shortcuts::label::fallback, |action| {
+                action.settings_label()
+            }),
     }
 }
 
@@ -2066,29 +2105,35 @@ impl SettingsWindow {
                 cx,
             ),
         );
-        recording.push(
-            self.render_outcome_panel(
-                "outcome-instant",
-                tr::settings::shortcuts::after_instant::title(),
-                tr::settings::shortcuts::after_instant::hint(),
-                &INSTANT_OUTCOMES
-                    .iter()
-                    .map(|(value, option)| {
-                        (*option, *value == self.settings.post_instant_behaviour())
-                    })
-                    .collect::<Vec<_>>(),
-                |this, index, cx| {
-                    if let Some((value, _)) = INSTANT_OUTCOMES.get(index) {
-                        let (disable_open, show_main) = value.store_values();
-                        this.settings.disable_auto_open_links = disable_open;
-                        this.settings.show_main_window_after_instant = Some(show_main);
-                        this.write_bool("disableAutoOpenLinks", disable_open, cx);
-                        this.write_bool(store::SHOW_MAIN_WINDOW_AFTER_INSTANT_KEY, show_main, cx);
-                    }
-                },
-                cx,
-            ),
-        );
+        if !crate::main_window::LOCAL_ONLY {
+            recording.push(
+                self.render_outcome_panel(
+                    "outcome-instant",
+                    tr::settings::shortcuts::after_instant::title(),
+                    tr::settings::shortcuts::after_instant::hint(),
+                    &INSTANT_OUTCOMES
+                        .iter()
+                        .map(|(value, option)| {
+                            (*option, *value == self.settings.post_instant_behaviour())
+                        })
+                        .collect::<Vec<_>>(),
+                    |this, index, cx| {
+                        if let Some((value, _)) = INSTANT_OUTCOMES.get(index) {
+                            let (disable_open, show_main) = value.store_values();
+                            this.settings.disable_auto_open_links = disable_open;
+                            this.settings.show_main_window_after_instant = Some(show_main);
+                            this.write_bool("disableAutoOpenLinks", disable_open, cx);
+                            this.write_bool(
+                                store::SHOW_MAIN_WINDOW_AFTER_INSTANT_KEY,
+                                show_main,
+                                cx,
+                            );
+                        }
+                    },
+                    cx,
+                ),
+            );
+        }
 
         let cancel = vec![
             self.render_outcome_panel(
@@ -2325,7 +2370,11 @@ impl SettingsWindow {
                             .size(px(12.))
                             .text_color(amber),
                     )
-                    .child(div().min_w_0().child(tr::shot_entry::shortcuts::not_disabled())),
+                    .child(
+                        div()
+                            .min_w_0()
+                            .child(tr::shot_entry::shortcuts::not_disabled()),
+                    ),
             )
             .child(
                 div()
@@ -2585,23 +2634,25 @@ impl SettingsWindow {
             cfg!(target_os = "linux").then(tr::url_api::settings::linux_stop_links),
             None,
             vec![
-                self.rows(vec![self.setting_row(
-                    tr::url_api::settings::label(),
-                    Some(tr::url_api::settings::description()),
-                    self.toggle(
-                        "url-scheme-api",
+                self.rows(vec![
+                    self.setting_row(
                         tr::url_api::settings::label(),
-                        crate::url_api::allowed(),
-                        cx,
-                        |_, cx| {
-                            if !crate::url_api::set_allowed(!crate::url_api::allowed()) {
-                                tracing::warn!("saving the URL scheme API switch failed");
-                            }
-                            cx.notify();
-                        },
-                    )
-                    .into_any_element(),
-                )])
+                        Some(tr::url_api::settings::description()),
+                        self.toggle(
+                            "url-scheme-api",
+                            tr::url_api::settings::label(),
+                            crate::url_api::allowed(),
+                            cx,
+                            |_, cx| {
+                                if !crate::url_api::set_allowed(!crate::url_api::allowed()) {
+                                    tracing::warn!("saving the URL scheme API switch failed");
+                                }
+                                cx.notify();
+                            },
+                        )
+                        .into_any_element(),
+                    ),
+                ])
                 .into_any_element(),
                 #[cfg(target_os = "linux")]
                 ui::Button::settings(
@@ -2898,9 +2949,10 @@ impl SettingsWindow {
             .rounded(px(6.))
             .cursor_pointer()
             .invisible()
-            .when(binding.is_some() && listening.is_none() && !not_in_build, |this| {
-                this.group_hover(group.clone(), |style| style.visible())
-            })
+            .when(
+                binding.is_some() && listening.is_none() && !not_in_build,
+                |this| this.group_hover(group.clone(), |style| style.visible()),
+            )
             .hover(|style| style.bg(theme.settings_hover()))
             .child(
                 svg()
@@ -5670,11 +5722,408 @@ impl SettingsWindow {
     }
 
     pub(crate) fn render_integrations(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        if crate::main_window::LOCAL_ONLY {
+            return self.render_local_drive(cx);
+        }
         match self.pages.integrations_view {
             IntegrationsView::Index => self.render_integrations_index(cx),
             IntegrationsView::S3 => self.render_s3_config(cx),
             IntegrationsView::GoogleDrive => self.render_gdrive_config(cx),
         }
+    }
+
+    fn drive_action(&mut self, action: DriveAction, cx: &mut Context<Self>) {
+        if matches!(
+            self.pages.local_drive.connection,
+            DriveConnection::Pending(_)
+        ) {
+            return;
+        }
+        let picker = matches!(action, DriveAction::Connect).then(|| {
+            cx.prompt_for_paths(gpui::PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("选择 Google 桌面应用的 OAuth JSON".into()),
+            })
+        });
+        self.pages.local_drive.connection = DriveConnection::Pending(action);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let path = match picker {
+                Some(picker) => match picker.await {
+                    Ok(Ok(paths)) => Ok(paths.and_then(|paths| paths.into_iter().next())),
+                    _ => Err("无法打开文件选择器，请重试。".to_string()),
+                },
+                None => Ok(None),
+            };
+            let result = gpui_tokio::Tokio::spawn(cx, async move {
+                match action {
+                    DriveAction::Connect => {
+                        if let Some(path) = path? {
+                            crate::drive_oauth::authorize(path).await?;
+                        }
+                    }
+                    DriveAction::Check => crate::drive_api::check_connection().await?,
+                    DriveAction::Disconnect => crate::drive_oauth::disconnect()?,
+                }
+                Ok::<(), String>(())
+            })
+            .await
+            .unwrap_or_else(|_| Err("Google Drive 操作中断，请重试。".into()));
+            let disconnected = result.is_ok() && matches!(action, DriveAction::Disconnect);
+            let _ = this.update(cx, |this, cx| {
+                this.pages.local_drive.connection = match result {
+                    Ok(()) if matches!(action, DriveAction::Check) => DriveConnection::Verified,
+                    Ok(()) => DriveConnection::Idle,
+                    Err(error) => DriveConnection::Failed(error),
+                };
+                cx.notify();
+            });
+            cx.update(|cx| {
+                if disconnected && store::recording_mode_slug().as_deref() == Some("instant") {
+                    crate::app_windows::set_recording_mode(crate::main_window::Mode::Studio, cx);
+                }
+                crate::tray::refresh_menu(cx);
+                cx.refresh_windows();
+            });
+        })
+        .detach();
+    }
+
+    fn change_drive_folder(&mut self, reset: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let picker = (!reset).then(|| {
+            cx.prompt_for_paths(gpui::PathPromptOptions {
+                files: false,
+                directories: true,
+                multiple: false,
+                prompt: None,
+            })
+        });
+        self.pages.local_drive.busy = true;
+        self.pages.local_drive.error = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let selected = match picker {
+                None => Ok(None),
+                Some(picker) => match picker.await {
+                    Ok(Ok(paths)) => Ok(paths.and_then(|paths| paths.into_iter().next())),
+                    _ => Err("无法打开文件夹选择器，请重试。".to_string()),
+                },
+            };
+            let result = match selected {
+                Ok(None) if !reset => Ok(()),
+                Ok(path) => {
+                    cx.background_executor()
+                        .spawn(async move { crate::google_drive::set_folder(path.as_deref()) })
+                        .await
+                }
+                Err(error) => Err(error),
+            };
+            let _ = this.update(cx, |this, cx| {
+                let drive = &mut this.pages.local_drive;
+                drive.busy = false;
+                drive.refresh();
+                drive.error = result.err();
+                cx.refresh_windows();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_drive_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let drive = &mut self.pages.local_drive;
+        let mut folder = drive.folder.clone();
+        let custom = drive.custom;
+        drive.error = None;
+        drive.busy = true;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let target = cx
+                .background_executor()
+                .spawn(async move {
+                    if folder.is_dir() || (!custom && folder.pop() && folder.is_dir()) {
+                        Some(folder)
+                    } else {
+                        None
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let drive = &mut this.pages.local_drive;
+                drive.busy = false;
+                if let Some(path) = target {
+                    crate::library::open_with_system(&path, cx);
+                } else {
+                    drive.error = Some(
+                        "找不到同步文件夹。请启动桌面版 Google Drive，或重新选择文件夹。".into(),
+                    );
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn render_drive_connection(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = self.theme;
+        let connection = &self.pages.local_drive.connection;
+        let busy = matches!(connection, DriveConnection::Pending(_));
+        let connected = crate::drive_oauth::is_connected();
+        let recording = crate::session::RecordingSession::global(cx).read(cx).phase
+            != crate::session::Phase::Idle;
+        let (status, ink) = match connection {
+            DriveConnection::Pending(action) => (
+                match action {
+                    DriveAction::Connect => {
+                        "请选择 OAuth JSON 文件，然后在浏览器中登录 Google 并授权。"
+                    }
+                    DriveAction::Check => "正在检查连接…",
+                    DriveAction::Disconnect => "正在清除本机授权…",
+                },
+                theme.settings_muted(),
+            ),
+            DriveConnection::Failed(error) => (error.as_str(), Hsla::from(theme.red_11)),
+            DriveConnection::Verified if connected => ("连接检查通过", Hsla::from(theme.blue_11)),
+            _ if connected => ("已授权 · 直传和极速录制均可使用", Hsla::from(theme.blue_11)),
+            _ => ("尚未连接 Google Drive", theme.settings_muted()),
+        };
+        self.card(true)
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        svg()
+                            .path("icons/google-drive.svg")
+                            .size(px(16.))
+                            .text_color(Hsla::from(theme.blue_11)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child("Google Drive / Cap Local"),
+                    )
+                    .when(connected, |row| {
+                        row.child(self.button(
+                            "local-drive-check-connection",
+                            (ui::ButtonVariant::Gray, None),
+                            "检查连接",
+                            busy,
+                            cx,
+                            |this, _, cx| this.drive_action(DriveAction::Check, cx),
+                        ))
+                        .child(self.button(
+                            "local-drive-disconnect",
+                            (ui::ButtonVariant::Gray, None),
+                            "断开连接",
+                            busy || recording,
+                            cx,
+                            |this, _, cx| this.drive_action(DriveAction::Disconnect, cx),
+                        ))
+                    }),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .line_height(px(18.))
+                    .text_color(ink)
+                    .child(status.to_owned()),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .line_height(px(18.))
+                    .text_color(theme.settings_muted())
+                    .child(if connected {
+                        "视频存入应用创建的 Cap Local 文件夹。断开连接仅清除此应用在本机的授权，已上传的文件和链接不受影响。"
+                    } else {
+                        "首次连接请在自己的 Google Cloud 项目中启用 Google Drive API，创建“桌面应用”类型的 OAuth 客户端并下载 JSON 文件。"
+                    }),
+            )
+            .when(!connected, |card| {
+                card.child(div().flex().flex_wrap().gap(px(8.))
+                    .child(self.button(
+                        "local-drive-api",
+                        (ui::ButtonVariant::Gray, None),
+                        "启用 Drive API",
+                        busy,
+                        cx,
+                        |_, _, cx| cx.open_url("https://console.cloud.google.com/apis/library/drive.googleapis.com"),
+                    ))
+                    .child(self.button(
+                        "local-drive-credentials",
+                        (ui::ButtonVariant::Gray, None),
+                        "打开凭据控制台",
+                        busy,
+                        cx,
+                        |_, _, cx| cx.open_url("https://console.cloud.google.com/apis/credentials"),
+                    ))
+                    .child(self.button(
+                        "local-drive-connect",
+                        (ui::ButtonVariant::Primary, None),
+                        "选择 JSON 并登录 Google",
+                        busy,
+                        cx,
+                        |this, _, cx| this.drive_action(DriveAction::Connect, cx),
+                    ))
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_local_drive(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let theme = self.theme;
+        let drive = &self.pages.local_drive;
+        let public_link = crate::drive_stream::anyone_with_link();
+        let sharing = self.setting_row(
+            "获得链接的任何人均可查看",
+            Some(if public_link {
+                "仅对新的极速录制生效。任何拿到链接的人都能观看，无需登录 Google。"
+            } else {
+                "仅对新的极速录制生效。只复制链接，仅已有权限的人可查看。"
+            }),
+            self.toggle(
+                "local-drive-public-link",
+                "允许获得链接的任何人查看极速录制",
+                public_link,
+                cx,
+                move |this, cx| {
+                    this.pages.local_drive.sharing_error =
+                        !crate::drive_stream::set_anyone_with_link(!public_link);
+                    cx.defer(crate::tray::refresh_menu);
+                    cx.refresh_windows();
+                    cx.notify();
+                },
+            )
+            .into_any_element(),
+        );
+        let mut sharing_rows = vec![self.rows(vec![sharing]).into_any_element()];
+        if drive.sharing_error {
+            sharing_rows.push(
+                div()
+                    .text_size(px(12.))
+                    .text_color(Hsla::from(theme.red_11))
+                    .child("无法保存分享权限，请重试。")
+                    .into_any_element(),
+            );
+        }
+        let display = crate::streaming_mode::text(&drive.folder.to_string_lossy()).into_owned();
+        let folder = self.card(true)
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(svg().path("icons/folder.svg").size(px(16.)).text_color(theme.settings_text()))
+                    .child(if drive.custom { "自定义同步文件夹" } else { "默认同步文件夹" }),
+            )
+            .child(
+                self.note_box()
+                    .min_w_0()
+                    .text_size(px(12.))
+                    .child(div().id("local-drive-path").truncate().text_ellipsis_middle()
+                        .child(display.clone())
+                        .tooltip(move |_, cx| ui::Tooltip::new(&theme, display.clone()).view(cx))),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .line_height(px(18.))
+                    .text_color(theme.settings_muted())
+                    .child(if drive.custom {
+                        "请确认桌面版 Google Drive 正在同步此文件夹。选择普通文件夹只会保存到本机。"
+                    } else {
+                        "首次保存到同步目录时会创建 Cap 文件夹。使用其他盘符或镜像模式时，请选择对应的同步文件夹。"
+                    }),
+            )
+            .when_some(drive.error.clone(), |card, error| {
+                card.child(div().text_size(px(12.)).text_color(Hsla::from(theme.red_9)).child(error))
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .child(self.button(
+                        "local-drive-open",
+                        (ui::ButtonVariant::Gray, Some("icons/folder.svg")),
+                        "打开文件夹",
+                        drive.busy,
+                        cx,
+                        Self::open_drive_folder,
+                    ))
+                    .child(div().flex_1())
+                    .when(drive.custom, |actions| {
+                        actions.child(self.button(
+                            "local-drive-reset",
+                            (ui::ButtonVariant::Gray, None),
+                            tr::common::reset_to_default(),
+                            drive.busy,
+                            cx,
+                            |this, window, cx| this.change_drive_folder(true, window, cx),
+                        ))
+                    })
+                    .child(self.button(
+                        "local-drive-pick",
+                        (ui::ButtonVariant::Primary, None),
+                        tr::settings::general::storage::choose_folder(),
+                        drive.busy,
+                        cx,
+                        |this, window, cx| this.change_drive_folder(false, window, cx),
+                    )),
+            );
+
+        vec![
+            self.section(
+                "Google Drive 直传",
+                Some("首次授权后可直接上传，无需运行桌面版 Google Drive。编辑器手动上传沿用文件夹权限。"),
+                None,
+                vec![self.render_drive_connection(cx)],
+            )
+            .into_any_element(),
+            self.section(
+                "极速录制",
+                Some("录屏时分段上传，上传完成后自动复制链接。仅录摄像头时，录制结束后再上传。"),
+                None,
+                sharing_rows,
+            )
+            .into_any_element(),
+            self.section(
+                "同步目录",
+                Some("选择“导出 → Google Drive → 同步目录”会将成片保存到下方文件夹，由桌面版 Google Drive 同步。更改此路径不影响直传。"),
+                None,
+                vec![folder.into_any_element()],
+            )
+            .into_any_element(),
+            self.section(
+                "自动导出",
+                Some("要自动保存 MP4 到同步目录，可在“录制结束后自动导出”规则中单独指定该文件夹。"),
+                Some(self.button(
+                    "local-drive-automations",
+                    (ui::ButtonVariant::Gray, None),
+                    "打开自动化",
+                    false,
+                    cx,
+                    |this, window, cx| this.set_page(Page::Automations, window, cx),
+                ).into_any_element()),
+                vec![],
+            )
+            .into_any_element(),
+        ]
     }
 
     fn render_integrations_index(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
@@ -6369,12 +6818,10 @@ fn format_timestamp(value: &str) -> Option<String> {
 // Automations (automations.tsx)
 // ---------------------------------------------------------------------------
 
-const ALL_TRIGGERS: [Trigger; 7] = [
+const ALL_TRIGGERS: [Trigger; 5] = [
     Trigger::ScreenshotTaken,
     Trigger::StudioRecordingFinished,
-    Trigger::InstantRecordingFinished,
     Trigger::RecordingStarted,
-    Trigger::UploadCompleted,
     Trigger::VideoImported,
     Trigger::RecordingDeleted,
 ];
@@ -6399,11 +6846,10 @@ enum ActionType {
 }
 
 /// `ALL_ACTION_TYPES` order in automations.tsx.
-const ALL_ACTION_TYPES: [ActionType; 14] = [
+const ALL_ACTION_TYPES: [ActionType; 13] = [
     ActionType::CopyToClipboard,
     ActionType::SaveToLocation,
     ActionType::Export,
-    ActionType::Upload,
     ActionType::RevealInFileManager,
     ActionType::OpenFile,
     ActionType::RecognizeTextToClipboard,
@@ -6450,10 +6896,8 @@ const CAPTURE_TARGETS: [(CaptureTargetKind, fn() -> &'static str); 3] = [
     ),
 ];
 
-const RECORDING_MODES: [(AutomationRecordingMode, &str); 2] = [
-    (AutomationRecordingMode::Studio, "Studio"),
-    (AutomationRecordingMode::Instant, "Instant"),
-];
+const RECORDING_MODES: [(AutomationRecordingMode, &str); 1] =
+    [(AutomationRecordingMode::Studio, "Studio")];
 
 const CLIPBOARD_SOURCES: [(ClipboardSource, fn() -> &'static str); 2] = [
     (
@@ -7544,7 +7988,14 @@ impl SettingsWindow {
 
         // `grid grid-cols-2 gap-2.5`, as rows of two.
         let mut template_rows: Vec<gpui::AnyElement> = Vec::new();
-        for pair in TEMPLATES.chunks(2) {
+        let templates: Vec<_> = TEMPLATES
+            .iter()
+            .filter(|t| {
+                !crate::main_window::LOCAL_ONLY
+                    || !matches!(t.id, "upload-share" | "notify-upload" | "webhook-share")
+            })
+            .collect();
+        for pair in templates.chunks(2) {
             template_rows.push(
                 div()
                     .flex()

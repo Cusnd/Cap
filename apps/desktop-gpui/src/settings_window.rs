@@ -138,6 +138,7 @@ impl Page {
             Self::Meetings => tr::settings::meetings::nav(),
             Self::Automations => tr::settings::nav::automations(),
             Self::Transcription => tr::settings::nav::transcription(),
+            Self::Integrations if crate::main_window::LOCAL_ONLY => "Google Drive",
             Self::Integrations => tr::settings::nav::integrations(),
             Self::License => tr::settings::nav::license(),
             Self::Experimental => tr::settings::nav::experimental(),
@@ -184,10 +185,28 @@ impl Page {
             Self::Meetings => "icons/users.svg",
             Self::Automations => "icons/zap.svg",
             Self::Transcription => "icons/captions.svg",
+            Self::Integrations if crate::main_window::LOCAL_ONLY => "icons/google-drive.svg",
             Self::Integrations => "icons/unplug.svg",
             Self::License => "icons/gift.svg",
             Self::Feedback => "icons/message-square-plus.svg",
             Self::Changelog => "icons/bell.svg",
+        }
+    }
+
+    fn is_available(self) -> bool {
+        !crate::main_window::LOCAL_ONLY
+            || (cfg!(windows) && self == Self::Integrations)
+            || !matches!(
+                self,
+                Self::Cli | Self::License | Self::Integrations | Self::Feedback | Self::Changelog
+            )
+    }
+
+    fn for_build(self) -> Self {
+        if self.is_available() {
+            self
+        } else {
+            Self::General
         }
     }
 
@@ -536,7 +555,7 @@ impl RecordingsTab {
     fn label(self) -> &'static str {
         match self {
             Self::All => tr::settings::recordings::show_all(),
-            Self::Instant => "Instant",
+            Self::Instant => Mode::Instant.display_name(),
             Self::Studio => "Studio",
         }
     }
@@ -993,6 +1012,7 @@ impl SettingsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let page = page.for_build();
         let settings = GeneralSettings::load();
         let user_profile = signed_in_profile_session().and_then(|(user_id, _, _)| {
             cached_user_profile(user_id.as_deref(), &store::store_section("user_profile"))
@@ -1168,7 +1188,9 @@ impl SettingsWindow {
     /// a task spawned inside `open_window`'s builder closure updates the model
     /// without ever scheduling a frame.
     pub fn start_enumeration(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.refresh_user_profile(window, cx);
+        if !crate::main_window::LOCAL_ONLY {
+            self.refresh_user_profile(window, cx);
+        }
         cx.spawn_in(window, async move |this, cx| {
             let windows = cx
                 .background_executor()
@@ -1190,6 +1212,7 @@ impl SettingsWindow {
     /// Re-target an already-open window, the way `showWindow({ Settings: {
     /// page } })` navigates a live one.
     pub fn set_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        let page = page.for_build();
         if self.page != page {
             self.page_scroll = ScrollHandle::new();
             self.instant_quality_anchor = ScrollAnchor::for_handle(self.page_scroll.clone());
@@ -1275,7 +1298,7 @@ impl SettingsWindow {
         if self.page == Page::Quality {
             self.refresh_studio_resolution(cx);
         }
-        if matches!(self.page, Page::Quality | Page::License) {
+        if !crate::main_window::LOCAL_ONLY && matches!(self.page, Page::Quality | Page::License) {
             self.refresh_plan(window, cx);
         }
         if self.page == Page::Recordings {
@@ -2305,9 +2328,13 @@ impl SettingsWindow {
                         window.start_window_move();
                     }),
             )
-            .child(self.render_profile(cx))
+            .when(!crate::main_window::LOCAL_ONLY, |nav| {
+                nav.child(self.render_profile(cx))
+            })
             .child(self.render_nav(cx))
-            .child(self.render_account(cx))
+            .when(!crate::main_window::LOCAL_ONLY, |nav| {
+                nav.child(self.render_account(cx))
+            })
     }
 
     fn render_profile(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2416,52 +2443,58 @@ impl SettingsWindow {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .children(Page::ALL.iter().copied().map(|page| {
-                let selected = page == self.page;
-                div()
-                    .id(SharedString::from(page.slug()))
-                    .when(self.keyboard_nav, ui::keyboard_nav::stop)
-                    .role(gpui::Role::Tab)
-                    .aria_label(page.label())
-                    .aria_selected(selected)
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    // `.cap-settings-nav-item { height: 32px; padding: 6px;
-                    //  border-radius: 8px }`, `gap-1.5 text-[13px]`.
-                    .h(px(30.))
-                    .px(px(6.))
-                    .gap(px(8.))
-                    .rounded(px(8.))
-                    .text_size(px(13.))
-                    .when(selected, |this| {
-                        this.bg(Theme::with_alpha(
-                            rgb(Theme::SETTINGS_ACCENT),
-                            if theme.is_dark() { 0.22 } else { 0.12 },
-                        ))
-                        .font_weight(FontWeight::MEDIUM)
-                    })
-                    .when(!selected, |this| {
-                        this.hover(|style| style.bg(theme.settings_hover()))
-                    })
-                    .child(
-                        svg()
-                            .path(page.icon())
-                            .size(px(16.))
-                            .flex_shrink_0()
-                            .text_color(if selected {
-                                rgb(Theme::SETTINGS_ACCENT).into()
-                            } else {
-                                theme.settings_muted()
-                            }),
-                    )
-                    .child(page.label())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        // Navigating *is* a remount in the Solid router, so the
-                        // new page's query runs -- `set_page` carries that.
-                        this.set_page(page, window, cx);
-                    }))
-            }))
+            .children(
+                Page::ALL
+                    .iter()
+                    .copied()
+                    .filter(|page| page.is_available())
+                    .map(|page| {
+                        let selected = page == self.page;
+                        div()
+                            .id(SharedString::from(page.slug()))
+                            .when(self.keyboard_nav, ui::keyboard_nav::stop)
+                            .role(gpui::Role::Tab)
+                            .aria_label(page.label())
+                            .aria_selected(selected)
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            // `.cap-settings-nav-item { height: 32px; padding: 6px;
+                            //  border-radius: 8px }`, `gap-1.5 text-[13px]`.
+                            .h(px(30.))
+                            .px(px(6.))
+                            .gap(px(8.))
+                            .rounded(px(8.))
+                            .text_size(px(13.))
+                            .when(selected, |this| {
+                                this.bg(Theme::with_alpha(
+                                    rgb(Theme::SETTINGS_ACCENT),
+                                    if theme.is_dark() { 0.22 } else { 0.12 },
+                                ))
+                                .font_weight(FontWeight::MEDIUM)
+                            })
+                            .when(!selected, |this| {
+                                this.hover(|style| style.bg(theme.settings_hover()))
+                            })
+                            .child(
+                                svg()
+                                    .path(page.icon())
+                                    .size(px(16.))
+                                    .flex_shrink_0()
+                                    .text_color(if selected {
+                                        rgb(Theme::SETTINGS_ACCENT).into()
+                                    } else {
+                                        theme.settings_muted()
+                                    }),
+                            )
+                            .child(page.label())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                // Navigating *is* a remount in the Solid router, so the
+                                // new page's query runs -- `set_page` carries that.
+                                this.set_page(page, window, cx);
+                            }))
+                    }),
+            )
     }
 
     fn render_account(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2849,8 +2882,11 @@ impl SettingsWindow {
 
         let children = if empty_library {
             vec![
-                self.empty_library_message(Page::Recordings.icon(), tr::settings::recordings::empty_library())
-                    .into_any_element(),
+                self.empty_library_message(
+                    Page::Recordings.icon(),
+                    tr::settings::recordings::empty_library(),
+                )
+                .into_any_element(),
             ]
         } else {
             vec![
@@ -3624,7 +3660,10 @@ impl SettingsWindow {
     ) -> impl IntoElement {
         let mode = item.mode;
         let path = item.path.clone();
-        let sharing = item.sharing.clone();
+        let sharing = item
+            .sharing
+            .clone()
+            .filter(|_| !crate::main_window::LOCAL_ONLY);
         let failed = item.status.error().is_some();
         let active = crate::session::RecordingSession::active_project_dir_in(cx);
         let in_progress = !item.opens_editor(active.as_deref());
@@ -3656,7 +3695,7 @@ impl SettingsWindow {
             ));
         }
 
-        if mode == RecordingMode::Instant {
+        if !crate::main_window::LOCAL_ONLY && mode == RecordingMode::Instant {
             let retry_path = path.clone();
             actions = actions.child(
                 self.row_button(
@@ -3793,9 +3832,13 @@ impl SettingsWindow {
         sections.extend(excluded_windows_section(|| {
             self.render_excluded_windows(cx).into_any_element()
         }));
+        if !crate::main_window::LOCAL_ONLY {
+            sections.extend([
+                self.render_updates(cx).into_any_element(),
+                self.render_self_host(window, cx).into_any_element(),
+            ]);
+        }
         sections.extend([
-            self.render_updates(cx).into_any_element(),
-            self.render_self_host(window, cx).into_any_element(),
             self.render_privacy(cx).into_any_element(),
             self.render_url_api(cx),
             self.render_other(cx).into_any_element(),
@@ -4110,11 +4153,13 @@ impl SettingsWindow {
         let Some((resolution, _, _)) = INSTANT_RESOLUTION_TIERS.get(index).copied() else {
             return;
         };
-        self.has_cap_pro = store::auth_snapshot().is_upgraded();
-        if self.instant_resolution_locked(resolution) {
-            cx.open_url(crate::auth::PRICING_URL);
-            cx.notify();
-            return;
+        if !crate::main_window::LOCAL_ONLY {
+            self.has_cap_pro = store::auth_snapshot().is_upgraded();
+            if self.instant_resolution_locked(resolution) {
+                cx.open_url(crate::auth::PRICING_URL);
+                cx.notify();
+                return;
+            }
         }
         if store::set_store_setting(
             GENERAL_SETTINGS,
@@ -4130,6 +4175,12 @@ impl SettingsWindow {
     }
 
     fn render_recording_quality(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        if crate::main_window::LOCAL_ONLY {
+            return vec![
+                self.render_studio_quality(cx).into_any_element(),
+                self.render_instant_quality(cx).into_any_element(),
+            ];
+        }
         vec![
             self.render_studio_quality(cx).into_any_element(),
             self.render_instant_quality(cx).into_any_element(),
@@ -4168,23 +4219,31 @@ impl SettingsWindow {
     }
 
     fn instant_resolution_locked(&self, resolution: u32) -> bool {
-        !self.has_cap_pro && resolution > cap_recording::FREE_INSTANT_MODE_MAX_RESOLUTION
+        !crate::main_window::LOCAL_ONLY
+            && !self.has_cap_pro
+            && resolution > cap_recording::FREE_INSTANT_MODE_MAX_RESOLUTION
     }
 
     fn render_instant_quality(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
-        let effective = self.settings.instant_resolution_limit(self.has_cap_pro);
+        let effective = if crate::main_window::LOCAL_ONLY {
+            self.settings.instant_mode_max_resolution
+        } else {
+            self.settings.instant_resolution_limit(self.has_cap_pro)
+        };
         let summary = INSTANT_RESOLUTION_TIERS
             .iter()
             .find(|(value, _, _)| *value == effective)
             .map(|(_, _, summary)| summary())
             .unwrap_or_default();
-        let description =
-            if self.has_cap_pro || effective < cap_recording::FREE_INSTANT_MODE_MAX_RESOLUTION {
-                summary
-            } else {
-                tr::settings::quality::instant::free_plan()
-            };
+        let description = if crate::main_window::LOCAL_ONLY
+            || self.has_cap_pro
+            || effective < cap_recording::FREE_INSTANT_MODE_MAX_RESOLUTION
+        {
+            summary
+        } else {
+            tr::settings::quality::instant::free_plan()
+        };
 
         let options = INSTANT_RESOLUTION_TIERS
             .iter()
@@ -4240,7 +4299,10 @@ impl SettingsWindow {
             )
             .into_any_element(),
         );
-        let mut rows = vec![resolution.into_any_element(), auto];
+        let mut rows = vec![resolution.into_any_element()];
+        if !crate::main_window::LOCAL_ONLY {
+            rows.push(auto);
+        }
         if let Some(InstantQualityNotice::SaveFailed) = self.instant_quality_notice {
             rows.push(
                 div()
@@ -4253,8 +4315,16 @@ impl SettingsWindow {
         }
 
         self.section(
-            tr::settings::quality::instant::title(),
-            Some(tr::settings::quality::instant::description()),
+            if crate::main_window::LOCAL_ONLY {
+                "极速录制"
+            } else {
+                tr::settings::quality::instant::title()
+            },
+            Some(if crate::main_window::LOCAL_ONLY {
+                "设置上传到 Google Drive 的录像分辨率上限。较低的分辨率可减少上传流量。"
+            } else {
+                tr::settings::quality::instant::description()
+            }),
             None,
             vec![self.rows(rows).into_any_element()],
         )
@@ -4840,23 +4910,29 @@ impl SettingsWindow {
                             )
                             .into_any_element(),
                         ),
-                        self.setting_row(
-                            tr::settings::general::recording::delete_after_upload::label(),
-                            Some(tr::settings::general::recording::delete_after_upload::description()),
-                            self.toggle(
-                                "delete-after-upload",
+                    ]);
+                    if !crate::main_window::LOCAL_ONLY {
+                        rows.push(
+                            self.setting_row(
                                 tr::settings::general::recording::delete_after_upload::label(),
-                                settings.delete_instant_recordings_after_upload,
-                                cx,
-                                |this, cx| {
-                                    this.settings.delete_instant_recordings_after_upload =
-                                        !this.settings.delete_instant_recordings_after_upload;
-                                    let value = this.settings.delete_instant_recordings_after_upload;
-                                    this.write_bool("deleteInstantRecordingsAfterUpload", value, cx);
-                                },
-                            )
-                            .into_any_element(),
-                        ),
+                                Some(tr::settings::general::recording::delete_after_upload::description()),
+                                self.toggle(
+                                    "delete-after-upload",
+                                    tr::settings::general::recording::delete_after_upload::label(),
+                                    settings.delete_instant_recordings_after_upload,
+                                    cx,
+                                    |this, cx| {
+                                        this.settings.delete_instant_recordings_after_upload =
+                                            !this.settings.delete_instant_recordings_after_upload;
+                                        let value = this.settings.delete_instant_recordings_after_upload;
+                                        this.write_bool("deleteInstantRecordingsAfterUpload", value, cx);
+                                    },
+                                )
+                                .into_any_element(),
+                            ),
+                        );
+                    }
+                    rows.extend([
                         self.setting_row(
                             tr::settings::general::recording::crash_recovery::label(),
                             Some(tr::settings::general::recording::crash_recovery::description()),
@@ -6183,8 +6259,8 @@ fn shows_main_window_start_row() -> bool {
     cfg!(any(target_os = "macos", windows))
 }
 
-mod screenshot_output_page;
 mod annotate_page;
+mod screenshot_output_page;
 
 /// Pairs each listed screenshot with the image its row already had, when that
 /// image is of the same thumbnail file and version (an edit saved since makes
@@ -6239,7 +6315,6 @@ fn bitrate_mbps_at(fraction: f32) -> u32 {
         store::MAX_STUDIO_VIDEO_BITRATE_MBPS,
     )
 }
-
 
 /// Linux names the tray plainly when the desktop has none (GNOME without
 /// the AppIndicator extension), so a missing icon is never a mystery.
@@ -6945,7 +7020,7 @@ mod tests {
         let ids: Vec<&str> = RecordingsTab::ALL.iter().map(|tab| tab.id()).collect();
         assert_eq!(ids, ["all", "instant", "studio"]);
         let labels: Vec<&str> = RecordingsTab::ALL.iter().map(|tab| tab.label()).collect();
-        assert_eq!(labels, ["Show all", "Instant", "Studio"]);
+        assert_eq!(labels, ["Show all", "极速录制", "Studio"]);
         assert_eq!(RecordingsTab::All.icon(), None, "Show all has no glyph");
         assert_eq!(RecordingsTab::Studio.icon(), Some("icons/film-cut.svg"));
         assert_eq!(RecordingsTab::Instant.icon(), Some("icons/instant.svg"));

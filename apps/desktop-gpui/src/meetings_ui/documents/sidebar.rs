@@ -17,6 +17,7 @@ use super::{
 };
 use crate::{
     i18n::tr,
+    main_window::LOCAL_ONLY,
     meetings::Meetings,
     theme::Theme,
     ui::{TextInput, TextInputEvent, TextInputState},
@@ -159,6 +160,9 @@ impl Sidebar {
             _subscriptions: subscriptions,
         };
         this.refresh_recent(cx);
+        if LOCAL_ONLY {
+            return this;
+        }
         if let Some(meetings) = &meetings {
             let offer = meetings.read(cx).pro_offer();
             this.pro = next_pro_row(None, "", &offer);
@@ -177,6 +181,9 @@ impl Sidebar {
     }
 
     pub(super) fn refresh_pro(&mut self, cx: &mut Context<Self>) {
+        if LOCAL_ONLY {
+            return;
+        }
         let Some(meetings) = Meetings::try_global(cx) else {
             return;
         };

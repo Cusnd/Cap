@@ -1042,6 +1042,9 @@ impl Overlay {
     }
 
     fn share(&mut self, id: u64, cx: &mut Context<Self>) {
+        if crate::main_window::LOCAL_ONLY {
+            return self.copy(id, cx);
+        }
         let Some(entry) = self.entry(id) else {
             return;
         };
@@ -1849,20 +1852,23 @@ impl OverlayView {
                         )
                     }),
             )
-            .when(!entry.audio_only, |this| {
-                this.child(div().absolute().bottom(px(10.)).right(px(10.)).child(
-                    self.action_button(
-                        ("overlay-share", id),
-                        "icons/upload-arrow.svg",
-                        if has_link {
-                            tr::recordings_overlay::copy_link()
-                        } else {
-                            tr::recordings_overlay::create_link()
-                        },
-                        cx.listener(move |this, _, _, cx| this.share(id, cx)),
-                    ),
-                ))
-            })
+            .when(
+                !crate::main_window::LOCAL_ONLY && !entry.audio_only,
+                |this| {
+                    this.child(div().absolute().bottom(px(10.)).right(px(10.)).child(
+                        self.action_button(
+                            ("overlay-share", id),
+                            "icons/upload-arrow.svg",
+                            if has_link {
+                                tr::recordings_overlay::copy_link()
+                            } else {
+                                tr::recordings_overlay::create_link()
+                            },
+                            cx.listener(move |this, _, _, cx| this.share(id, cx)),
+                        ),
+                    ))
+                },
+            )
             .child(
                 div()
                     .absolute()

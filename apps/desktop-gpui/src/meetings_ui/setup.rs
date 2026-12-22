@@ -25,6 +25,7 @@ use super::{
     },
 };
 use crate::{
+    main_window::LOCAL_ONLY,
     meetings::{CalendarError, MeetingEvent, Meetings, StartSource},
     permissions::OSPermission,
     theme::Theme,
@@ -419,12 +420,13 @@ impl SetupWindow {
         if step == Step::Calendar && (recording.is_some() || (!explicit && !mic.ready())) {
             step = Step::Permissions;
         }
-        let local_setup = settings.transcription.engine == Engine::Local
-            && (settings.setup_completed
-                || matches!(
-                    shared::notes_model(&settings).state,
-                    shared::ModelState::Downloading(_) | shared::ModelState::Failed
-                ));
+        let local_setup = LOCAL_ONLY
+            || settings.transcription.engine == Engine::Local
+                && (settings.setup_completed
+                    || matches!(
+                        shared::notes_model(&settings).state,
+                        shared::ModelState::Downloading(_) | shared::ModelState::Failed
+                    ));
         let (audio, calendar) = permissions::sweep();
         #[cfg(not(test))]
         let theme = Theme::for_window(window, cx, true);

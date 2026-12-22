@@ -42,9 +42,9 @@ fn main() {
     println!("cargo:rerun-if-changed={icon}");
     tauri_winres::WindowsResource::new()
         .set_icon_with_id(icon, "1")
-        .set("ProductName", "Cap")
-        .set("FileDescription", "Cap")
-        .set("OriginalFilename", "Cap.exe")
+        .set("ProductName", "Cap Local")
+        .set("FileDescription", "Cap Local")
+        .set("OriginalFilename", "CapLocal.exe")
         .compile()
         .expect("failed to compile the Cap Windows icon resource");
 }

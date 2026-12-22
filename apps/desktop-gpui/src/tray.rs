@@ -516,7 +516,7 @@ pub fn scan_previous(load_thumbnails: bool) -> Vec<PreviousItem> {
 fn mode_name(mode: Mode) -> &'static str {
     match mode {
         Mode::Studio => tr::main::mode::name::studio(),
-        Mode::Instant => tr::main::mode::name::instant(),
+        Mode::Instant => mode.display_name(),
         Mode::Screenshot => tr::main::mode::name::screenshot(),
     }
 }
@@ -524,7 +524,7 @@ fn mode_name(mode: Mode) -> &'static str {
 fn mode_heading(mode: Mode) -> &'static str {
     match mode {
         Mode::Studio => tr::main::mode::header::studio(),
-        Mode::Instant => tr::main::mode::header::instant(),
+        Mode::Instant => mode.header_title(),
         Mode::Screenshot => tr::main::mode::header::screenshot(),
     }
 }
@@ -550,11 +550,14 @@ fn mode_submenu(mode: Mode) -> Entry {
         title: tr::tray::select_mode().into(),
         enabled: true,
         icon: None,
-        items: vec![
-            label(Mode::Studio, tr::tray::mode::studio()),
-            label(Mode::Instant, tr::tray::mode::instant()),
-            label(Mode::Screenshot, tr::tray::mode::screenshot()),
-        ],
+        items: [
+            (Mode::Studio, tr::tray::mode::studio()),
+            (Mode::Instant, Mode::Instant.header_title()),
+            (Mode::Screenshot, tr::tray::mode::screenshot()),
+        ]
+        .into_iter()
+        .map(|(mode, text)| label(mode, text))
+        .collect(),
     }
 }
 
@@ -746,7 +749,17 @@ fn current_menu_entries(cx: &App, mode: Mode) -> Vec<Entry> {
         return build_onboarding_menu(crate::menus::app_version());
     }
     let mut entries = build_menu(mode, crate::menus::app_version());
-    if LOGS_UPLOADING.load(Ordering::Acquire) {
+    if crate::main_window::LOCAL_ONLY {
+        entries.retain(|entry| {
+            !matches!(
+                entry,
+                Entry::Item {
+                    item: Some(TrayItem::UploadLogs),
+                    ..
+                }
+            )
+        });
+    } else if LOGS_UPLOADING.load(Ordering::Acquire) {
         mark_logs_uploading(&mut entries);
     }
     screenshots::insert(
@@ -772,8 +785,6 @@ fn capture_running(cx: &App) -> bool {
         )
     })
 }
-
-
 
 pub fn refresh_desktop_icons(cx: &mut App) {
     refresh_menu(cx);
@@ -1230,14 +1241,18 @@ fn harness_item(spec: &str, cx: &App) -> Option<TrayItem> {
         "record_display" => TrayItem::RecordDisplay,
         "record_window" => TrayItem::RecordWindow,
         "record_area" => TrayItem::RecordArea,
-        "screenshot_previous_area" => TrayItem::Shot(crate::screenshot_entry::ShotAction::PreviousArea),
+        "screenshot_previous_area" => {
+            TrayItem::Shot(crate::screenshot_entry::ShotAction::PreviousArea)
+        }
         "screenshot_self_timer" => TrayItem::Shot(crate::screenshot_entry::ShotAction::SelfTimer),
         "capture_text" => TrayItem::Shot(crate::screenshot_entry::ShotAction::Text),
         "all_in_one" => TrayItem::Shot(crate::screenshot_entry::ShotAction::AllInOne),
         "import_media" => TrayItem::ImportMedia,
         "recordings" => TrayItem::ViewAllRecordings,
         "screenshots" => TrayItem::ViewAllScreenshots,
-        "restore_last_capture" => TrayItem::Shot(crate::screenshot_entry::ShotAction::RestoreLastCapture),
+        "restore_last_capture" => {
+            TrayItem::Shot(crate::screenshot_entry::ShotAction::RestoreLastCapture)
+        }
         "capture_history" => TrayItem::Shot(crate::screenshot_entry::ShotAction::CaptureHistory),
         "settings" => TrayItem::OpenSettings,
         "upload_logs" => TrayItem::UploadLogs,
@@ -1266,8 +1281,8 @@ fn harness_item(spec: &str, cx: &App) -> Option<TrayItem> {
 // ---------------------------------------------------------------------------
 
 pub mod meetings;
-pub mod screenshots;
 mod pins;
+pub mod screenshots;
 
 #[cfg(target_os = "macos")]
 pub use mac::*;
@@ -2448,7 +2463,6 @@ fn _global_bound<T: Global>() {}
 mod tests {
     use super::*;
 
-
     #[test]
     fn incomplete_previous_recording_opens_only_its_local_movie() {
         let dir = tempfile::tempdir().unwrap();
@@ -2797,24 +2811,26 @@ mod tests {
 
     #[test]
     fn the_current_mode_is_ticked() {
+        let instant = format!("   {}", Mode::Instant.header_title());
+        let checked = format!("\u{2713} {}", Mode::Instant.header_title());
         for (mode, expected) in [
             (
                 Mode::Studio,
-                ["\u{2713} Studio", "   Instant", "   Screenshot"],
+                ["\u{2713} Studio", instant.as_str(), "   Screenshot"],
             ),
             (
                 Mode::Instant,
-                ["   Studio", "\u{2713} Instant", "   Screenshot"],
+                ["   Studio", checked.as_str(), "   Screenshot"],
             ),
             (
                 Mode::Screenshot,
-                ["   Studio", "   Instant", "\u{2713} Screenshot"],
+                ["   Studio", instant.as_str(), "\u{2713} Screenshot"],
             ),
         ] {
             let Entry::Submenu { items, .. } = mode_submenu(mode) else {
                 panic!("the mode picker is a submenu");
             };
-            assert_eq!(titles(&items), expected.to_vec());
+            assert_eq!(titles(&items), expected);
         }
     }
 
@@ -2943,7 +2959,6 @@ mod tests {
             ]
         );
     }
-
 
     #[test]
     fn screenshot_mode_drops_take_a_screenshot_and_recording_mode_keeps_it() {

@@ -236,7 +236,7 @@ pub fn cloud_state(meetings: &Meetings) -> CloudState {
 }
 
 pub fn ensure_capabilities(cx: &mut App) {
-    if fake("account").is_some() {
+    if crate::main_window::LOCAL_ONLY || fake("account").is_some() {
         return;
     }
     let Some(meetings) = Meetings::try_global(cx) else {

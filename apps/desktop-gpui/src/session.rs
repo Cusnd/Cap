@@ -27,6 +27,72 @@ mod instant_clipboard;
 pub use input_switch::{InputKind, InputRequest};
 pub use input_watch::DisconnectedInputs;
 
+#[cfg(windows)]
+fn finish_drive_upload(
+    mut result: tokio::sync::watch::Receiver<Option<Result<String, String>>>,
+    project: std::path::PathBuf,
+    cx: &mut App,
+) {
+    let progress = result.clone();
+    let delay = cx.background_executor().timer(Duration::from_secs(2));
+    cx.background_executor()
+        .spawn(async move {
+            delay.await;
+            if progress.borrow().is_none()
+                && progress.has_changed().is_ok()
+                && crate::notifications::enabled()
+            {
+                let _ = crate::notifications::show(
+                    "极速录制已保存到本机",
+                    "正在完成 Google Drive 上传，完成后将自动复制链接。",
+                );
+            }
+        })
+        .detach();
+    cx.spawn(async move |cx| {
+        let _ = result.changed().await;
+        let outcome = result
+            .borrow_and_update()
+            .clone()
+            .unwrap_or_else(|| Err("上传任务已中断。".into()));
+        let message = match outcome {
+            Ok(link) => {
+                let copied = cx.update(|cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(link.clone()));
+                    cx.read_from_clipboard()
+                        .and_then(|item| item.text())
+                        .as_deref()
+                        == Some(link.as_str())
+                });
+                if copied {
+                    cx.background_executor()
+                        .spawn(async move {
+                            if crate::notifications::enabled() {
+                                let _ = crate::notifications::show(
+                                    "极速录制已上传",
+                                    "Google Drive 链接已复制到剪贴板。",
+                                );
+                            }
+                        })
+                        .detach();
+                    return;
+                }
+                format!("视频已上传，但写入剪贴板失败。\n\n{link}")
+            }
+            Err(error) => format!(
+                "{error}\n\n已保留本机视频。\n{}",
+                project.join("content/output.mp4").display()
+            ),
+        };
+        cx.background_executor()
+            .spawn(async move {
+                crate::platform::alert_dialog("极速录制 · Google Drive", &message);
+            })
+            .detach();
+    })
+    .detach();
+}
+
 /// `Idle -> Starting -> Recording -> Stopping -> Idle`; pause is a flag on
 /// `Recording`, matching the `recording`/`paused` variants of the Tauri bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1879,6 +1945,8 @@ impl RecordingSession {
         };
         #[cfg(windows)]
         active.mark_stop_requested();
+        #[cfg(windows)]
+        let drive_result = active.drive_result();
         let instant_share_url = active.instant_share_url().map(ToString::to_string);
         let instant_video_id = active.instant_video_id().map(ToString::to_string);
         let instant_rules_hold = instant_share_url
@@ -2101,6 +2169,10 @@ impl RecordingSession {
                         stop_sound.call_once(|| AppSound::StopRecording.play());
                         if low_storage {
                             this.storage_notice = Some(tr::dialog::storage::stopped_saved().into());
+                        }
+                        #[cfg(windows)]
+                        if let Some(outcome) = drive_result {
+                            finish_drive_upload(outcome, project_dir.clone(), cx);
                         }
                         if this.mode() == Some(crate::recording::RecordingMode::Studio) && !low_storage {
                             this.finished_studio = Some(project_dir.clone());

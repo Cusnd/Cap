@@ -12,6 +12,7 @@ use super::{LinkForm, Mark, SetupWindow, Step};
 use crate::{
     doodle::{self, Doodle},
     i18n::tr,
+    main_window::LOCAL_ONLY,
     meetings::{CalendarSource, Meetings, SourceConfig, SyncErrorKind},
     meetings_ui::{
         doodles,
@@ -522,7 +523,7 @@ impl SetupWindow {
     fn local_explanation(&self, notes: &shared::NotesModel) -> gpui::Stateful<Div> {
         let paper = self.paper();
         let size = shared::mega_size(notes.model.size);
-        let rows: [(&str, SharedString); 3] = [
+        let mut rows: Vec<(&str, SharedString)> = vec![
             (
                 "icons/download.svg",
                 tr::meeting_setup::transcription::local_download(size).into(),
@@ -531,17 +532,24 @@ impl SetupWindow {
                 "icons/lock.svg",
                 tr::meeting_setup::transcription::local_device().into(),
             ),
-            (
+        ];
+        if !LOCAL_ONLY {
+            rows.push((
                 "icons/cloud-upload.svg",
                 tr::meeting_setup::transcription::local_ai().into(),
-            ),
-        ];
+            ));
+        }
+        let description = rows
+            .iter()
+            .map(|(_, text)| text.as_ref())
+            .collect::<Vec<&str>>()
+            .join(" ");
         div()
             .id("meeting-local-explanation")
             .debug_selector(|| "meeting-local-explanation".into())
             .role(gpui::Role::Group)
             .aria_label(shared::local_label())
-            .aria_description(format!("{} {} {}", rows[0].1, rows[1].1, rows[2].1))
+            .aria_description(description)
             .aria_live(gpui::Live::Polite)
             .w_full()
             .flex()
@@ -708,7 +716,7 @@ impl SetupWindow {
                     .w_full()
                     .max_w(px(474.))
                     .child(card_slot(card))
-                    .when(crate::meetings::device::slow(), |el| {
+                    .when(!LOCAL_ONLY && crate::meetings::device::slow(), |el| {
                         let note = if self.local_setup {
                             tr::settings::meetings::transcription::slow_model()
                         } else {
@@ -722,7 +730,7 @@ impl SetupWindow {
                             .flex_wrap()
                             .items_center()
                             .justify_center()
-                            .child(switch)
+                            .when(!LOCAL_ONLY, |el| el.child(switch))
                             .when(!self.local_setup, |el| {
                                 el.child(div().w(px(1.)).h(px(13.)).bg(paper.track))
                                     .child(self.local_disclosure(cx))

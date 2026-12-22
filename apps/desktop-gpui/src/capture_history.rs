@@ -2190,7 +2190,7 @@ impl HistoryView {
             ("enter", false) => self.run(Action::Restore, cx),
             ("backspace" | "delete", _) => self.run(Action::Remove, cx),
             ("e", _) => self.run(Action::OpenEditor, cx),
-            ("l", false) => self.run(Action::GetLink, cx),
+            ("l", false) if !crate::main_window::LOCAL_ONLY => self.run(Action::GetLink, cx),
             ("c", true) => self.run(Action::Copy, cx),
             ("tab", false) => {
                 let index = Filter::ALL
@@ -2587,6 +2587,17 @@ impl HistoryView {
                         action: Action::Remove,
                     },
                 ]);
+                if crate::main_window::LOCAL_ONLY {
+                    rows.retain(|row| {
+                        !matches!(
+                            row,
+                            Row::Item {
+                                action: Action::GetLink,
+                                ..
+                            }
+                        )
+                    });
+                }
                 rows
             }
             Popup::ConfirmClear | Popup::ConfirmRemove { .. } => Vec::new(),
@@ -3122,38 +3133,44 @@ impl HistoryView {
             .overflow_hidden()
             .text_size(px(11.))
             .text_color(rgba(palette.caption))
-            .children(keys.into_iter().map(|(id, key, label, action)| {
-                let enabled = action != Action::Copy || has_file;
-                div()
-                    .id(id)
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(5.))
-                    .when(!enabled, |row| row.opacity(0.4))
-                    .when(enabled, |row| {
-                        row.cursor_pointer()
-                            .hover(move |row| row.text_color(rgba(text)))
+            .children(
+                keys.into_iter()
+                    .filter(|(_, _, _, action)| {
+                        !crate::main_window::LOCAL_ONLY || *action != Action::GetLink
                     })
-                    .child(
+                    .map(|(id, key, label, action)| {
+                        let enabled = action != Action::Copy || has_file;
                         div()
-                            .px(px(4.))
-                            .h(px(16.))
+                            .id(id)
                             .flex()
+                            .flex_none()
                             .items_center()
-                            .rounded(px(4.))
-                            .bg(rgba(pill_fill))
-                            .text_color(rgba(pill_text))
-                            .child(key),
-                    )
-                    .child(label)
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if enabled {
-                            this.run(action, cx);
-                        }
-                    }))
-            }))
+                            .gap(px(5.))
+                            .when(!enabled, |row| row.opacity(0.4))
+                            .when(enabled, |row| {
+                                row.cursor_pointer()
+                                    .hover(move |row| row.text_color(rgba(text)))
+                            })
+                            .child(
+                                div()
+                                    .px(px(4.))
+                                    .h(px(16.))
+                                    .flex()
+                                    .items_center()
+                                    .rounded(px(4.))
+                                    .bg(rgba(pill_fill))
+                                    .text_color(rgba(pill_text))
+                                    .child(key),
+                            )
+                            .child(label)
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if enabled {
+                                    this.run(action, cx);
+                                }
+                            }))
+                    }),
+            )
             .into_any_element()
     }
 
@@ -3602,7 +3619,12 @@ mod tests {
     fn drag_copies_are_whole_private_files_that_stay_after_a_drag() {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().unwrap();
-        let key = dir.path().file_name().unwrap().to_string_lossy().into_owned();
+        let key = dir
+            .path()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
         let bundle = dir.path().join(format!("{key}.cap"));
         std::fs::create_dir_all(&bundle).unwrap();
         let file = bundle.join("original.png");
@@ -3621,13 +3643,28 @@ mod tests {
             std::fs::metadata(&root).map(|meta| meta.permissions().mode() & 0o777),
         );
         drop_drag_copies(&bundle);
-        assert!(copy.is_absolute() && copy.starts_with(&root), "{}", copy.display());
+        assert!(
+            copy.is_absolute() && copy.starts_with(&root),
+            "{}",
+            copy.display()
+        );
         assert!(!copy.starts_with(std::env::temp_dir()));
-        assert_eq!(copy.file_name().unwrap().to_string_lossy(), drag_out_name(&bundle, &file));
+        assert_eq!(
+            copy.file_name().unwrap().to_string_lossy(),
+            drag_out_name(&bundle, &file)
+        );
         assert_eq!(again, copy, "a later drag hands out the same file");
-        assert_eq!(read.as_deref(), Some(&bytes[..]), "the copy is whole and still there");
+        assert_eq!(
+            read.as_deref(),
+            Some(&bytes[..]),
+            "the copy is whole and still there"
+        );
         assert_eq!(root_mode.unwrap(), 0o700);
-        assert_eq!(listed.len(), 1, "no partial copies left beside it: {listed:?}");
+        assert_eq!(
+            listed.len(),
+            1,
+            "no partial copies left beside it: {listed:?}"
+        );
         assert!(!folder.exists());
     }
     const NOW: f64 = 1_800_000_000_000.;

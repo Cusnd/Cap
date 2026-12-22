@@ -265,7 +265,7 @@ mod imp {
     /// Task Manager's Startup tab records its on/off switch here.
     const APPROVED: &str =
         r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
-    const NAME: &str = "Cap";
+    const NAME: &str = "CapLocal";
 
     fn wide(text: &str) -> Vec<u16> {
         text.encode_utf16().chain(Some(0)).collect()
@@ -334,7 +334,7 @@ mod imp {
     }
 
     pub fn supported() -> bool {
-        true
+        false
     }
 
     pub fn enabled() -> bool {
@@ -346,6 +346,9 @@ mod imp {
     }
 
     pub fn set(on: bool) -> Result<(), String> {
+        if !supported() {
+            return Err("Cap Local does not manage startup entries.".into());
+        }
         if !on {
             return delete(RUN);
         }

@@ -33,6 +33,19 @@ use crate::{
 };
 use gpui::{Entity, Task};
 
+pub(crate) const LOCAL_ONLY: bool = true;
+
+pub(crate) fn open_drive_settings(cx: &mut gpui::App) {
+    if crate::target_overlay::TargetSelect::global(cx)
+        .read(cx)
+        .mode
+        .is_some()
+    {
+        app_windows::dismiss_target_overlays(cx);
+    }
+    app_windows::open_settings(Page::Integrations, cx);
+}
+
 /// How long the mode panel's doodles take to draw in. After this they render
 /// still, so an open panel stops asking for frames.
 const MODE_INFO_DRAW_DURATION: std::time::Duration = std::time::Duration::from_millis(1900);
@@ -49,7 +62,11 @@ const MODE_HOVER_CARD_OFFSET: f32 = 3. + 4. + 11. + 8.;
 const DEVICE_ROW_HEIGHT: f32 = 42.;
 /// Space above the logo row. Windows draws a divider under its caption row,
 /// so the logo and the mode badge get clear of it there.
-pub(crate) const LOGO_ROW_TOP: f32 = if cfg!(not(target_os = "macos")) { 12. } else { 4. };
+pub(crate) const LOGO_ROW_TOP: f32 = if cfg!(not(target_os = "macos")) {
+    12.
+} else {
+    4.
+};
 /// The chevron on the Display, Window and Camera tiles. Three tiles share a
 /// row, so it is narrower than a two-column tile's.
 const TILE_CHEVRON_WIDTH: f32 = 20.;
@@ -266,13 +283,24 @@ impl Mode {
         }
     }
 
-    /// `get_current_mode` (`src-tauri/src/tray.rs:355-361`): the stored mode,
-    /// falling back to `RecordingMode::default()`, which is Instant.
+    pub(crate) fn needs_drive(self) -> bool {
+        LOCAL_ONLY && self == Self::Instant && !crate::drive_oauth::is_connected()
+    }
+
+    pub(crate) fn drive_description() -> &'static str {
+        if crate::drive_stream::anyone_with_link() {
+            "录屏时上传到 Google Drive，完成后自动复制链接。获得链接的任何人均可查看，无需登录。"
+        } else {
+            "录屏时上传到 Google Drive，完成后自动复制链接。仅已有权限的人可查看。"
+        }
+    }
+
     pub fn from_store() -> Self {
         crate::store::recording_mode_slug()
             .as_deref()
             .and_then(Self::from_slug)
-            .unwrap_or(Self::Instant)
+            .filter(|mode| !mode.needs_drive())
+            .unwrap_or(Self::Studio)
     }
 
     /// The mode a "Record …" shortcut or tray item records in: this one, or
@@ -315,6 +343,7 @@ impl Mode {
     /// it names element ids and log fields.
     pub(crate) fn display_name(self) -> &'static str {
         match self {
+            Self::Instant if LOCAL_ONLY => "极速录制",
             Self::Instant => tr::main::mode::name::instant(),
             Self::Studio => tr::main::mode::name::studio(),
             Self::Screenshot => tr::main::mode::name::screenshot(),
@@ -323,14 +352,20 @@ impl Mode {
 
     pub(crate) fn hover_title(self) -> &'static str {
         match self {
+            Self::Instant if LOCAL_ONLY => "极速录制 · Google Drive",
             Self::Instant => tr::main::mode::hover::instant(),
             Self::Studio => tr::main::mode::hover::studio(),
             Self::Screenshot => tr::main::mode::hover::screenshot(),
         }
     }
 
-    fn header_title(self) -> &'static str {
+    pub(crate) fn header_title(self) -> &'static str {
         match self {
+            Self::Instant if self.needs_drive() => "极速录制 · 连接云盘",
+            Self::Instant if LOCAL_ONLY && crate::drive_stream::anyone_with_link() => {
+                "极速录制 · 公开链接"
+            }
+            Self::Instant if LOCAL_ONLY => "极速录制 · 受限链接",
             Self::Instant => tr::main::mode::header::instant(),
             Self::Studio => tr::main::mode::header::studio(),
             Self::Screenshot => tr::main::mode::header::screenshot(),
@@ -582,6 +617,7 @@ impl gpui::RenderOnce for ModeHoverCard {
         let theme = self.theme;
         let mode = self.mode;
         let description = match mode {
+            Mode::Instant if LOCAL_ONLY => Mode::drive_description(),
             Mode::Instant => tr::main::mode::hover::instant_description(),
             Mode::Studio => tr::main::mode::hover::studio_description(),
             Mode::Screenshot => tr::main::mode::hover::screenshot_description(),
@@ -634,7 +670,9 @@ impl gpui::RenderOnce for ModeHoverCard {
                                         style.text_color(theme.gray_1)
                                     }),
                             )
-                            .child(if mode == Mode::Screenshot {
+                            .child(if LOCAL_ONLY && mode == Mode::Instant {
+                                "Google Drive 设置"
+                            } else if mode == Mode::Screenshot {
                                 tr::settings::screenshots::hdr::label()
                             } else {
                                 tr::main::mode::hover::quality_settings()
@@ -642,7 +680,9 @@ impl gpui::RenderOnce for ModeHoverCard {
                             .on_click(move |_, _, cx| {
                                 cx.stop_propagation();
                                 cx.defer(move |cx| {
-                                    if mode == Mode::Screenshot {
+                                    if LOCAL_ONLY && mode == Mode::Instant {
+                                        open_drive_settings(cx);
+                                    } else if mode == Mode::Screenshot {
                                         app_windows::open_settings(Page::Screenshots, cx);
                                     } else {
                                         app_windows::open_quality_settings(mode, cx);
@@ -1715,6 +1755,7 @@ pub struct MainWindow {
 /// plan first, then a commercial license, then personal.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PlanBadge {
+    Local,
     Personal,
     Pro,
     Commercial,
@@ -1722,7 +1763,9 @@ enum PlanBadge {
 
 impl PlanBadge {
     fn current() -> Self {
-        if crate::store::auth_snapshot().is_upgraded() {
+        if LOCAL_ONLY {
+            Self::Local
+        } else if crate::store::auth_snapshot().is_upgraded() {
             Self::Pro
         } else if crate::store::commercial_license().is_some() {
             Self::Commercial
@@ -2923,6 +2966,10 @@ impl MainWindow {
         {
             return;
         }
+        if mode.needs_drive() {
+            cx.defer(open_drive_settings);
+            return;
+        }
         // A pick ends the capture command's mode, so a picker it opened
         // follows the pick even when that is already the saved mode.
         let select = crate::target_overlay::TargetSelect::global(cx);
@@ -3099,6 +3146,10 @@ impl MainWindow {
         #[cfg(all(target_os = "linux", debug_assertions))]
         self.auto_switch_camera(window, cx);
 
+        if mode.needs_drive() {
+            cx.defer(open_drive_settings);
+            return;
+        }
         self.mode = mode;
         self.screenshot_hidden_target = None;
         self.target = Some(overlay.unwrap_or(TargetType::Display));
@@ -3254,7 +3305,7 @@ impl MainWindow {
                         cx.update(|_, cx| {
                             app_windows::seed_area_selection(auto_display(), area, cx)
                         })
-                            .ok();
+                        .ok();
                         cx.background_executor()
                             .timer(std::time::Duration::from_millis(300))
                             .await;
@@ -3495,7 +3546,14 @@ impl MainWindow {
                 None => return,
             }
         };
-        if mode == recording::RecordingMode::Instant && !crate::store::auth_snapshot().signed_in() {
+        if mode == recording::RecordingMode::Instant && Mode::Instant.needs_drive() {
+            cx.defer(open_drive_settings);
+            return;
+        }
+        if !LOCAL_ONLY
+            && mode == recording::RecordingMode::Instant
+            && !crate::store::auth_snapshot().signed_in()
+        {
             let kind = match &target {
                 ScreenCaptureTarget::Display { .. } => TargetType::Display,
                 ScreenCaptureTarget::Window { .. } => TargetType::Window,
@@ -4776,6 +4834,10 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         self.clear_mode_hover();
+        if LOCAL_ONLY {
+            cx.defer(open_drive_settings);
+            return;
+        }
         self.sign_in_prompt = Some(SignInPrompt {
             kind,
             mode,
@@ -5416,10 +5478,12 @@ impl MainWindow {
                                     tr::main::recovery::recover()
                                 })
                                 .disabled(pending)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.process_incomplete_recording(true, window, cx);
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.process_incomplete_recording(true, window, cx);
+                                    },
+                                )),
                             )
                             .child(
                                 ui::Button::plain(
@@ -5430,10 +5494,12 @@ impl MainWindow {
                                 )
                                 .label(tr::main::recovery::discard())
                                 .disabled(pending)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.process_incomplete_recording(false, window, cx);
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.process_incomplete_recording(false, window, cx);
+                                    },
+                                )),
                             ),
                     ),
             )
@@ -5607,68 +5673,69 @@ impl MainWindow {
     /// (`size-5`) 4px apart (`gap-1`), 8px from the window edges (`mx-2`).
     fn render_header_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let library_open = matches!(self.panel, Some(Panel::Library(_)));
-        let actions =
-            div()
-                .flex()
-                .flex_1()
-                .items_center()
-                .gap(px(HEADER_BUTTON_GAP))
-                .mx(px(8.))
-                .min_w_0()
-                .child(self.header_button(0, false, cx).on_click(cx.listener(
-                    |_, _, _, cx| cx.defer(crate::audio_project::open_blank_in_editor),
-                )))
-                .child(self.header_button(1, false, cx).on_click(cx.listener(
-                    |_, _, _window, cx| {
+        let actions = div()
+            .flex()
+            .flex_1()
+            .items_center()
+            .gap(px(HEADER_BUTTON_GAP))
+            .mx(px(8.))
+            .min_w_0()
+            .child(self.header_button(0, false, cx).on_click(
+                cx.listener(|_, _, _, cx| cx.defer(crate::audio_project::open_blank_in_editor)),
+            ))
+            .child(
+                self.header_button(1, false, cx)
+                    .on_click(cx.listener(|_, _, _window, cx| {
                         cx.defer(app_windows::open_onboarding);
-                    },
-                )))
-                .when(
-                    self.session.read(cx).editor_recording_target().is_none(),
-                    |this| this.child(self.render_plan_badge()),
-                )
-                // Keep drag handlers off the header root: starting native dragging
-                // on a button's mouse-down consumes its later click.
-                .child(div().id("drag-region").flex_1().min_w_0().h_full().when(
-                    !cfg!(target_os = "windows"),
-                    |region| {
-                        region.on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-                            window.start_window_move();
-                        })
-                    },
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(HEADER_BUTTON_GAP))
-                        .flex_shrink_0()
-                        .child(self.header_button(2, false, cx).on_click(cx.listener(
-                            |_, _, _, cx| Self::open_notes(cx),
-                        )))
-                        .child(
-                            self.header_button(3, library_open, cx)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    if crate::library_window::enabled() {
-                                        cx.defer(crate::library_window::open);
-                                        return;
-                                    }
-                                    let kind = this.library_kind;
-                                    this.open_panel(Panel::Library(kind), window, cx);
-                                })),
-                        )
-                        .child(self.header_button(4, false, cx).on_click(cx.listener(
-                            |_, _, _window, cx| {
-                                cx.defer(|cx: &mut gpui::App| {
-                                    app_windows::open_settings(
-                                        crate::settings_window::Page::General,
-                                        cx,
-                                    )
-                                });
-                            },
-                        ))),
-                );
+                    })),
+            )
+            .when(
+                self.session.read(cx).editor_recording_target().is_none(),
+                |this| this.child(self.render_plan_badge()),
+            )
+            // Keep drag handlers off the header root: starting native dragging
+            // on a button's mouse-down consumes its later click.
+            .child(div().id("drag-region").flex_1().min_w_0().h_full().when(
+                !cfg!(target_os = "windows"),
+                |region| {
+                    region.on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                        window.start_window_move();
+                    })
+                },
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(HEADER_BUTTON_GAP))
+                    .flex_shrink_0()
+                    .child(
+                        self.header_button(2, false, cx)
+                            .on_click(cx.listener(|_, _, _, cx| Self::open_notes(cx))),
+                    )
+                    .child(
+                        self.header_button(3, library_open, cx)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if crate::library_window::enabled() {
+                                    cx.defer(crate::library_window::open);
+                                    return;
+                                }
+                                let kind = this.library_kind;
+                                this.open_panel(Panel::Library(kind), window, cx);
+                            })),
+                    )
+                    .child(self.header_button(4, false, cx).on_click(cx.listener(
+                        |_, _, _window, cx| {
+                            cx.defer(|cx: &mut gpui::App| {
+                                app_windows::open_settings(
+                                    crate::settings_window::Page::General,
+                                    cx,
+                                )
+                            });
+                        },
+                    ))),
+            );
 
         #[cfg(target_os = "windows")]
         let actions = actions.h_full();
@@ -9203,6 +9270,10 @@ impl MainWindow {
             .line_height(px(14.));
 
         match self.plan {
+            PlanBadge::Local => badge
+                .bg(theme.body_fill(3))
+                .text_color(theme.gray_12)
+                .child("Local"),
             PlanBadge::Personal => badge
                 .tab_index(0)
                 .when(self.keyboard_nav, ui::keyboard_nav::ring)
@@ -9797,8 +9868,7 @@ impl MainWindow {
         on: bool,
         cx: &mut Context<Self>,
     ) {
-        if let Some(next) =
-            crate::screenshot_card::settings_ui::switch_from_main_window(action, on)
+        if let Some(next) = crate::screenshot_card::settings_ui::switch_from_main_window(action, on)
         {
             self.post_screenshot = next;
             cx.defer(app_windows::reload_open_settings);
@@ -9932,10 +10002,9 @@ impl MainWindow {
 
     fn render_source_tile(&self, tile: SourceTile, cx: &mut Context<Self>) -> gpui::AnyElement {
         match tile.target() {
-            Some(target) if target.chevron_panel().is_some() => {
-                self.render_split_target(target, tile, cx)
-                    .into_any_element()
-            }
+            Some(target) if target.chevron_panel().is_some() => self
+                .render_split_target(target, tile, cx)
+                .into_any_element(),
             Some(target) => self.render_target_tile(target, tile, cx).into_any_element(),
             None => self.render_notes_tile(cx).into_any_element(),
         }
@@ -10427,7 +10496,12 @@ impl MainWindow {
                     })),
                 ),
             )
-            .child(div().flex().flex_col().child(self.render_system_audio_row(cx)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(self.render_system_audio_row(cx)),
+            )
     }
 
     /// `DEVICE_ROW_CLASS`: 42px tall, `rounded-lg`, `border-gray-6`, `bg-gray-2`,
@@ -10722,8 +10796,13 @@ fn window_matches(window: &crate::devices::WindowOption, title: &str) -> bool {
 /// `CAP_GPUI_AUTO_DISPLAY=<n>`: the overlay on the n-th display as listed,
 /// where a person would click; the first overlay without it.
 fn auto_display() -> Option<scap_targets::DisplayId> {
-    let index = std::env::var("CAP_GPUI_AUTO_DISPLAY").ok()?.parse::<usize>().ok()?;
-    scap_targets::Display::list().get(index).map(|display| display.id())
+    let index = std::env::var("CAP_GPUI_AUTO_DISPLAY")
+        .ok()?
+        .parse::<usize>()
+        .ok()?;
+    scap_targets::Display::list()
+        .get(index)
+        .map(|display| display.id())
 }
 
 /// `CAP_GPUI_AUTO_AREA=x,y,width,height`, the harness's stand-in for drawing a
@@ -11307,6 +11386,19 @@ mod recording_start_permit_tests {
     }
 
     #[test]
+    fn local_build_preserves_explicit_drive_recording_mode() {
+        assert_eq!(
+            recording_mode_for(Mode::Instant),
+            Some(recording::RecordingMode::Instant)
+        );
+        assert_eq!(
+            recording_mode_for(Mode::Studio),
+            Some(recording::RecordingMode::Studio)
+        );
+        assert_eq!(recording_mode_for(Mode::Screenshot), None);
+    }
+
+    #[test]
     fn editor_recording_mode_does_not_change_the_normal_preference() {
         for preferred in [Mode::Instant, Mode::Studio, Mode::Screenshot] {
             assert_eq!(
@@ -11762,10 +11854,13 @@ mod after_screenshot_tests {
         assert!(copying.copy && copying.show_card && !copying.open_editor);
         let both = copying.with(Action::OpenEditor, true).expect("allowed");
         assert!(both.copy && both.open_editor && both.show_card);
-        assert_eq!(both.with(Action::Copy, false), Some(AfterCapture {
-            copy: false,
-            ..both
-        }));
+        assert_eq!(
+            both.with(Action::Copy, false),
+            Some(AfterCapture {
+                copy: false,
+                ..both
+            })
+        );
         let only_copy = AfterCapture {
             copy: true,
             ..AfterCapture::NONE

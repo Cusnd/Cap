@@ -371,10 +371,7 @@ pub fn open_upgrade(doc_id: Option<String>, host: Host, cx: &mut App) {
 
 /// One line on what Cap AI does for this person, and the action that
 /// unlocks it (`true` when that action is sign in).
-pub fn status_line(
-    access: AiAccess,
-    trial: Option<u32>,
-) -> (String, Option<(&'static str, bool)>) {
+pub fn status_line(access: AiAccess, trial: Option<u32>) -> (String, Option<(&'static str, bool)>) {
     use crate::i18n::tr;
     match access {
         AiAccess::Ready => (tr::cap_ai::settings::ready().into(), None),
@@ -407,7 +404,9 @@ pub fn account_changed(cx: &mut App) {
 }
 
 pub fn ensure_access(cx: &mut App) {
-    if let Some(meetings) = Meetings::try_global(cx) {
+    if !crate::main_window::LOCAL_ONLY
+        && let Some(meetings) = Meetings::try_global(cx)
+    {
         meetings.update(cx, |m, cx| m.ensure_access(cx));
     }
 }

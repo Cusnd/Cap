@@ -194,7 +194,11 @@ impl RecordingModeFilter {
     const ALL: [Self; 3] = [Self::All, Self::Studio, Self::Instant];
 
     fn all() -> &'static [Self] {
-        &Self::ALL
+        if crate::main_window::LOCAL_ONLY {
+            &Self::ALL[..2]
+        } else {
+            &Self::ALL
+        }
     }
 
     fn matches(self, mode: Option<crate::library::RecordingMode>) -> bool {
@@ -208,6 +212,7 @@ impl RecordingModeFilter {
     fn next(self) -> Self {
         match self {
             Self::All => Self::Studio,
+            Self::Studio if crate::main_window::LOCAL_ONLY => Self::All,
             Self::Studio => Self::Instant,
             Self::Instant => Self::All,
         }
@@ -215,6 +220,7 @@ impl RecordingModeFilter {
 
     fn prev(self) -> Self {
         match self {
+            Self::All if crate::main_window::LOCAL_ONLY => Self::Studio,
             Self::All => Self::Instant,
             Self::Studio => Self::All,
             Self::Instant => Self::Studio,
@@ -675,9 +681,10 @@ fn open_new(cx: &mut App) -> bool {
     {
         handle
             .update(cx, |root, _, cx| {
-                root._subscriptions.push(cx.observe(&main_entity, |_, _, cx| {
-                    clear_hid_main_if_main_shown(cx);
-                }));
+                root._subscriptions
+                    .push(cx.observe(&main_entity, |_, _, cx| {
+                        clear_hid_main_if_main_shown(cx);
+                    }));
             })
             .ok();
     }
@@ -901,14 +908,12 @@ fn empty_state(
                 tr::settings::recordings::empty::instant_matching(),
                 tr::library::no_matches_body(),
             ),
-            (RecordingModeFilter::All, true) => (
-                tr::library::no_matches(),
-                tr::library::no_matches_body(),
-            ),
-            (RecordingModeFilter::All, false) => (
-                tr::library::nothing_yet(),
-                tr::library::nothing_yet_body(),
-            ),
+            (RecordingModeFilter::All, true) => {
+                (tr::library::no_matches(), tr::library::no_matches_body())
+            }
+            (RecordingModeFilter::All, false) => {
+                (tr::library::nothing_yet(), tr::library::nothing_yet_body())
+            }
         }
     } else if has_query {
         (tr::library::no_matches(), tr::library::no_matches_body())
@@ -983,14 +988,16 @@ impl LibraryWindow {
                     .try_global::<crate::app_windows::AppWindows>()
                     .map(|windows| windows.main_hidden_by_app);
                 if let Some(main_hidden_by_app) = main_hidden_by_app
-                    && cx.try_global::<LibraryMainRestore>().is_some_and(|restore| {
-                        restore.hid_main
-                            && should_clear_library_hid_main(
-                                window.is_window_active(),
-                                main_hidden_by_app,
-                                restore.hide_settled,
-                            )
-                    })
+                    && cx
+                        .try_global::<LibraryMainRestore>()
+                        .is_some_and(|restore| {
+                            restore.hid_main
+                                && should_clear_library_hid_main(
+                                    window.is_window_active(),
+                                    main_hidden_by_app,
+                                    restore.hide_settled,
+                                )
+                        })
                 {
                     cx.global_mut::<LibraryMainRestore>().hid_main = false;
                 }
@@ -4859,7 +4866,10 @@ mod save_tests {
                 LibraryKeyAction::SelectSection(section)
             );
         }
-        assert_eq!(library_key_action(&key("cmd-5"), mac), LibraryKeyAction::None);
+        assert_eq!(
+            library_key_action(&key("cmd-5"), mac),
+            LibraryKeyAction::None
+        );
         assert_eq!(
             library_key_action(
                 &key("cmd-1"),
@@ -4890,10 +4900,7 @@ mod save_tests {
                 ..Default::default()
             };
             for digit in ["1", "2", "3", "4"] {
-                assert_eq!(
-                    library_key_action(&key(digit), ctx),
-                    LibraryKeyAction::None
-                );
+                assert_eq!(library_key_action(&key(digit), ctx), LibraryKeyAction::None);
             }
         }
     }
@@ -5014,7 +5021,10 @@ mod save_tests {
             ),
             LibraryKeyAction::None
         );
-        assert_eq!(library_key_action(&key("escape"), base), LibraryKeyAction::None);
+        assert_eq!(
+            library_key_action(&key("escape"), base),
+            LibraryKeyAction::None
+        );
     }
 
     #[test]
@@ -5242,11 +5252,11 @@ mod save_tests {
     fn recording_mode_filter_cycles_and_keys_respect_section_and_focus() {
         use RecordingModeFilter::{All, Instant, Studio};
 
-        assert_eq!(RecordingModeFilter::all(), &[All, Studio, Instant]);
+        assert_eq!(RecordingModeFilter::all(), &[All, Studio]);
         assert_eq!(All.next(), Studio);
-        assert_eq!(Studio.next(), Instant);
+        assert_eq!(Studio.next(), All);
         assert_eq!(Instant.next(), All);
-        assert_eq!(All.prev(), Instant);
+        assert_eq!(All.prev(), Studio);
         assert_eq!(Instant.prev(), Studio);
         assert_eq!(Studio.prev(), All);
 

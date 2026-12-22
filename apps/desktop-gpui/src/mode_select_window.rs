@@ -32,6 +32,7 @@ impl Mode {
     /// app carries all three; so do we.
     fn card_description(self) -> &'static str {
         match self {
+            Self::Instant if crate::main_window::LOCAL_ONLY => Self::drive_description(),
             Self::Instant => tr::dialog::mode_select::instant(),
             Self::Studio => tr::dialog::mode_select::studio(),
             Self::Screenshot => tr::dialog::mode_select::screenshot(),
@@ -93,6 +94,10 @@ impl ModeSelectWindow {
     /// reaches another window, and reaching one inside this update would
     /// double-lease the view.
     pub fn choose(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        if mode.needs_drive() {
+            cx.defer(crate::main_window::open_drive_settings);
+            return;
+        }
         self.mode = mode;
         cx.notify();
         cx.defer(move |cx: &mut gpui::App| crate::app_windows::set_recording_mode(mode, cx));
