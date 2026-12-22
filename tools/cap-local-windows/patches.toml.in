@@ -1,0 +1,39 @@
+[source.crates-io]
+replace-with="vendored"
+[source.vendored]
+directory="@BASE@/crates"
+
+[patch."https://github.com/CapSoftware/cpal"]
+cpal = { path = "@BASE@/pinned/cpal" }
+
+[patch."https://github.com/zed-industries/font-kit"]
+zed-font-kit = { path = "@BASE@/pinned/font-kit" }
+
+[patch."https://github.com/CapSoftware/reqwest"]
+reqwest = { path = "@BASE@/pinned/reqwest" }
+
+[patch."https://github.com/CapSoftware/rust-ffmpeg"]
+ffmpeg-next = { path = "@BASE@/pinned/rust-ffmpeg" }
+
+[patch."https://github.com/zed-industries/scap"]
+zed-scap = { path = "@BASE@/pinned/scap" }
+
+[patch."https://github.com/zed-industries/xim-rs.git"]
+zed-xim = { path = "@BASE@/pinned/xim-rs" }
+xim-ctext = { path = "@BASE@/pinned/xim-rs/xim-ctext" }
+xim-parser = { path = "@BASE@/pinned/xim-rs/xim-parser" }
+
+[patch."https://github.com/proptest-rs/proptest"]
+proptest = { path = "@BASE@/pinned/proptest/proptest" }
+proptest-macro = { path = "@BASE@/pinned/proptest/proptest-macro" }
+
+[patch."https://github.com/CapSoftware/cidre"]
+cidre = { path = "@BASE@/pinned/cidre/cidre" }
+
+[profile.release.package.cap-desktop-gpui]
+opt-level = 1
+codegen-units = 128
+[profile.release.package.cap-gpui-kernels]
+opt-level = 3
+[profile.release.package.windows]
+opt-level = 0

@@ -1,3 +1,16 @@
+> [!NOTE]
+> **Cap Local for Windows x64 · 非官方分支**
+>
+> 本分支基于 [Cap 0.7.1](https://github.com/CapSoftware/Cap/tree/cap-v0.7.1)，提供简体中文界面、本地录制和 Google Drive 极速录制。
+>
+> [使用说明](tools/cap-local-windows/使用说明.txt) · [从源码构建与测试](tools/cap-local-windows/README.md) · [应用改动清单](tools/cap-local-windows/changes.txt)
+>
+> 极速录制默认允许获得链接的任何人查看新视频。录制敏感内容前，请先在 Google Drive 设置里关闭公开链接，或使用 Studio 本地录制。
+
+---
+
+以下是上游 Cap 项目的说明。上游下载链接指向官方版本。
+
 <p align="center">
 	<img width="150" height="150" src="https://github.com/CapSoftware/Cap/blob/main/apps/desktop-gpui/icons/Square310x310Logo.png" alt="Cap logo">
 </p>

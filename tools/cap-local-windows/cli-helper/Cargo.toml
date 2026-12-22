@@ -1,0 +1,13 @@
+[workspace]
+[package]
+name="cap-av-deps"
+version="0.7.1"
+edition="2024"
+[lib]
+path="helper.rs"
+[dependencies]
+winit={version="0.30",default-features=false,features=["rwh_06"]}
+softbuffer={version="0.4",default-features=false}
+[profile.release]
+opt-level=0
+codegen-units=32

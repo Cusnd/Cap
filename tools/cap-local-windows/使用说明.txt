@@ -1,0 +1,51 @@
+﻿Cap Local 0.7.1  ·  Google Drive 极速录制  |  Windows x64
+基于 CapSoftware/Cap 的 cap-v0.7.1 源码修改和编译。个人试用版，无官方签名。
+
+快速开始
+1. 在系统托盘退出旧版 Cap Local。打开已解压目录内的 CapLocal.exe。请将 DLL、assets、licenses 和辅助程序保留在同一目录。新旧本地版共用本地设置和工程。
+2. 首次使用请在“设置 → Google Drive”完成下方连接步骤。直传和极速录制均直接调用 Google Drive API，不需要 rclone、G 盘、桌面版 Drive、Cap 账号或电脑上预先保存的 Google 令牌。
+3. 回到主窗口，选闪电图标“极速录制”，选择屏幕、窗口或区域，按需开启麦克风、系统音频和摄像头。开始前请看清“公开链接”或“受限链接”。
+4. 正常停止后会在本地保存 MP4。请保持程序运行，等到上传、完整性校验和分享设置完成。此时程序会覆盖剪贴板文字，按 Ctrl+V 即可粘贴 Google Drive 查看链接。开启通知时还会显示进度或成功提示。视频在 Drive 中可能仍要处理一段时间才能在线播放。
+5. 默认选项“获得链接的任何人均可查看”已开启。任何拿到或收到转发链接的人都能免登录观看。录制敏感信息前请先关闭这个开关，或使用 Studio 只在本地录制。建议先试录一段无敏感内容的动画，再用浏览器无痕窗口验证观看权限。
+
+第一次连接自己的 Google Drive
+此构建没有附带 OAuth 客户端凭据。请在你的电脑上操作，无需把 JSON、密码、验证码或令牌发给其他人。
+1. 在 Google Cloud 中选择或新建一个你管理的项目。点程序内“启用 Drive API”打开对应页面，确认当前项目已启用 Google Drive API。
+   https://console.cloud.google.com/apis/library/drive.googleapis.com
+2. 在同一项目的 Google Auth Platform 设置应用名称、支持邮箱和联系邮箱。个人 Google 账号一般选择 External（外部）。处于 Testing（测试）时，在 Audience（受众）中将自己的 Google 邮箱加入 Test users（测试用户）。
+   https://console.cloud.google.com/auth/branding
+   https://console.cloud.google.com/auth/audience
+3. 在 Data Access（数据访问权限）中按需添加本应用请求的 https://www.googleapis.com/auth/drive.file 。无需授予整个云盘的读写权限。
+   https://console.cloud.google.com/auth/scopes
+4. 在 Clients（客户端）创建 OAuth 客户端，应用类型选择 Desktop app（桌面应用）。下载并妥善保存 JSON。也可以点应用内“打开凭据控制台”后创建 OAuth 客户端 ID。不要使用 API 密钥、服务账号或 Web 应用的 JSON。
+   https://console.cloud.google.com/auth/clients
+5. 进入“设置 → Google Drive → 选择 JSON 并登录 Google”，选中刚下载的 JSON。在系统浏览器核对应用名称、项目和账号，确认后允许访问。程序使用本机回调，请在 5 分钟内完成，并允许浏览器访问 127.0.0.1。完成后可点“检查连接”。
+6. 之后程序会用保存的授权刷新访问令牌。外部应用仍处于 Testing 时，Google 为此权限签发的刷新令牌有效期为 7 天，过期后需重新连接。Google 撤销授权或单位策略变更也可能要求重新授权。保留 JSON 以便重新连接。
+
+分享和隐私
+• 极速录制的开关位于“设置 → Google Drive”。每次开始时固定本次授权和分享选项。开启时仅对该次生成的文件添加 anyone / reader 权限并关闭搜索发现，不公开整个文件夹，不会自动发给任何联系人。允许观看不等于禁止下载、保存或转发。
+• 关闭后只复制原有权限下的查看链接。已有文件和已经发出的链接不会自动失效。若想撤回，在 Drive 中打开该文件的“共享”，将“常规访问权限”改为“受限”，并检查所在文件夹的共享设置。
+• 录制会存入应用在“我的云端硬盘”下创建的 Cap Local 文件夹。应用按自身标记识别该文件夹，可能和旧工具创建的同名文件夹并存。不要将存放录屏的整个文件夹设为公开，放在共享文件夹里的文件可能继承已有权限。
+• 应用只申请 drive.file 范围。OAuth 客户端配置及刷新令牌通过 Windows DPAPI 在当前用户下加密保存，位于应用数据目录 google-drive-v1.dpapi。断开连接会清除本机该应用保存的授权，不会撤回链接、删除云盘文件或修改其他程序的授权。若需在 Google 端撤销，请查看 https://myaccount.google.com/connections 。
+
+传输和故障处理
+• Windows 屏幕、窗口、区域录制将完成的音视频分段连续封装为 MP4。累计足够数据后按 256 KiB 的倍数发送，保留尾块到停止时提交总长度。短视频、画面变化少或网速较慢时，可能要到停止后才完成大部分传输。此功能不提供录制中的直播观看。
+• 仅录摄像头时没有实时分段，停止后上传完整 MP4。仅录音走 Studio。实时封装失败或发现缺段会尝试改用停止后的本地成片。请为原始分段、临时视频及本地成片预留空间。
+• 短暂网络故障会尝试查询服务端进度并重试。无法跨进程自动恢复，上传期间请勿退出程序。放弃或重新录制不会主动提交旧会话的最后一块或创建其公开权限。已经发送的临时分块可能仍在 Google 端等待过期。
+• 上传会核对文件 ID、字节数及 SHA-256。出现传输错误、校验不通过、Google Workspace 不允许外部分享或无法确认权限时，程序会提示错误。请先在云盘检查文件及共享状态，必要时手动上传保留的 MP4，不要反复提交。复制失败时请从提示或云盘中复制链接。
+• 应用数据目录默认在 %LOCALAPPDATA%\so.cap.desktop.local ，录制目录默认为其下的 recordings。可从录制库打开极速录制的 content 文件夹，本机成片名为 output.mp4。自定义录制路径时以程序设置为准。
+
+其他模式
+• Studio 保留可编辑工程。在编辑器选择“导出 → Google Drive → 直接上传”可上传 MP4、GIF 和仅光标 MOV，不会主动授予匿名权限。需要本地成片时使用“文件”导出。
+• “导出 → Google Drive → 同步目录”仍可选用 Google Drive 桌面客户端，默认 G:\My Drive\Cap。选择未同步的普通文件夹只会保存到本机。此路径和极速录制无关。
+• 本地录制、编辑、截图和文件导出无需 Google 账号。未接入 Cap 官方云端、账号、在线 AI 服务、协作、自动更新、完整 CLI 或 MCP。语音转写等功能可能需要联网下载模型。
+• 辅助程序 cap-muxer.exe 用于视频封装，cap-cli.exe 仅用于本地音视频自检。上游项目及本地修改遵循随附许可。修改源码见 CapLocal-0.7.1-Instant-source.zip。
+
+参考
+https://developers.google.com/workspace/guides/configure-oauth-consent
+https://developers.google.com/workspace/guides/create-credentials
+https://developers.google.com/workspace/drive/api/guides/api-specific-auth
+https://developers.google.com/identity/protocols/oauth2
+https://developers.google.com/workspace/drive/api/guides/manage-uploads
+https://developers.google.com/workspace/drive/api/guides/manage-sharing
+https://github.com/CapSoftware/Cap/tree/cap-v0.7.1
